@@ -1711,6 +1711,21 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiActivity_nativeIsInitialized(
     }
 }
 
+/// JNI bridge: the user performed the system back action, from the Activity's
+/// `OnBackInvokedCallback` or `onBackPressed` (`GpuiInputActivity.nativeBack`).
+///
+/// # Safety
+/// Must only be called from the JVM.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeBack(
+    _env: *mut c_void,
+    _class: *mut c_void,
+) {
+    if let Some(platform) = PLATFORM.get() {
+        super::back::press(platform);
+    }
+}
+
 /// JNI bridge: receive a deeplink URL from `GpuiActivity.onNewIntent()`.
 ///
 /// When the app is already running and a deeplink is opened (e.g. via

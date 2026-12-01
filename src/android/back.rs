@@ -90,3 +90,26 @@ pub(crate) fn dispatch() -> bool {
     });
     true
 }
+
+/// A back press from the Activity (`nativeBack`, or the host's `back()`): the
+/// app's handler when it has one and can go back, else a `KEYCODE_BACK` pair
+/// for GPUI, which sees the press as an `escape` it may still use.
+pub(crate) fn press(platform: &super::platform::AndroidPlatform) {
+    if dispatch() {
+        return;
+    }
+    let Some(window) = platform.primary_window() else {
+        return;
+    };
+    for action in [
+        super::keyboard::AKEY_EVENT_ACTION_DOWN,
+        super::keyboard::AKEY_EVENT_ACTION_UP,
+    ] {
+        window.handle_key_event(super::AndroidKeyEvent {
+            key_code: super::keyboard::AKEYCODE_BACK,
+            action,
+            meta_state: 0,
+            unicode_char: 0,
+        });
+    }
+}

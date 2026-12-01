@@ -115,9 +115,6 @@ enum Command {
 
 /// `MotionEvent.getActionMasked()` values.
 const ACTION_DOWN: u32 = 0;
-/// `AKEY_EVENT_ACTION_DOWN` and `AKEY_EVENT_ACTION_UP`.
-const AKEY_EVENT_ACTION_DOWN: i32 = 0;
-const AKEY_EVENT_ACTION_UP: i32 = 1;
 const ACTION_UP: u32 = 1;
 const ACTION_MOVE: u32 = 2;
 const ACTION_CANCEL: u32 = 3;
@@ -263,22 +260,7 @@ fn render_thread(launch: Launch) {
                         platform.memory_warning();
                     }
                 }
-                Command::Back => {
-                    if let Some(win) = platform.primary_window() {
-                        if !super::back::dispatch() {
-                            // Nothing in the app takes back: let GPUI see the
-                            // press, as an `escape` it may still use.
-                            for action in [AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP] {
-                                win.handle_key_event(AndroidKeyEvent {
-                                    key_code: super::keyboard::AKEYCODE_BACK,
-                                    action,
-                                    meta_state: 0,
-                                    unicode_char: 0,
-                                });
-                            }
-                        }
-                    }
-                }
+                Command::Back => super::back::press(&platform),
                 Command::InsetsChanged => {
                     if let Some(win) = platform.primary_window() {
                         super::jni::refresh_host_insets(&win);
