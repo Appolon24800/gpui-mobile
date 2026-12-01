@@ -2,6 +2,7 @@ package dev.gpui.mobile;
 
 import android.app.NativeActivity;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
@@ -15,10 +16,24 @@ import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputConnectionWrapper;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 /** NativeActivity with a UI-thread InputConnection for multistage IMEs. */
 public class GpuiInputActivity extends NativeActivity {
     private InputProxy input;
+
+    /** The keyboard's class and variation, from the last show request. */
+    private int keyboardClass = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
+    /** The focused input's text assistance, from the last configure request. */
+    private boolean autocorrect;
+    private int autocapitalize = 2;
+    private boolean suggestions;
+    private int inputAction = EditorInfo.IME_ACTION_UNSPECIFIED;
+
+    /** Whether the app handles the system back action right now. */
+    private boolean backEnabled;
+    private OnBackInvokedCallback predictiveBack;
 
     @Override protected void onCreate(Bundle state) {
         // NativeActivity's dlopen alone does not register JNI native methods.
@@ -41,22 +56,96 @@ public class GpuiInputActivity extends NativeActivity {
                 addContentView(input, new ViewGroup.LayoutParams(1, 1));
             }
             input.reset(session);
-            int type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
             switch (keyboardType) {
-                case 1: type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; break;
-                case 2: type = InputType.TYPE_CLASS_PHONE; break;
-                case 3: type = InputType.TYPE_CLASS_NUMBER; break;
-                case 4: type = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI; break;
-                case 5: type = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL; break;
+                case 1: keyboardClass = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; break;
+                case 2: keyboardClass = InputType.TYPE_CLASS_PHONE; break;
+                case 3: keyboardClass = InputType.TYPE_CLASS_NUMBER; break;
+                case 4: keyboardClass = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI; break;
+                case 5: keyboardClass = InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL; break;
+                default: keyboardClass = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE; break;
             }
-            input.setInputType(type);
-            input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            applyInputType();
             input.requestFocus();
             InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             imm.restartInput(input);
             imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
         });
     }
+
+    /** The keyboard's text assistance for the focused input. `autocapitalize`: 0 none,
+     *  1 words, 2 sentences, 3 characters. `action`: 0 unspecified, 1 enter, 2 done, 3 go,
+     *  4 next, 5 previous, 6 search, 7 send. */
+    public void gpuiConfigureIme(int autocorrect, int autocapitalize, int suggestions, int action) {
+        runOnUiThread(() -> {
+            this.autocorrect = autocorrect != 0;
+            this.autocapitalize = autocapitalize;
+            this.suggestions = suggestions != 0;
+            this.inputAction = inputAction(action);
+            if (input == null) return;
+            applyInputType();
+            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).restartInput(input);
+        });
+    }
+
+    private static int inputAction(int action) {
+        switch (action) {
+            case 2: return EditorInfo.IME_ACTION_DONE;
+            case 3: return EditorInfo.IME_ACTION_GO;
+            case 4: return EditorInfo.IME_ACTION_NEXT;
+            case 5: return EditorInfo.IME_ACTION_PREVIOUS;
+            case 6: return EditorInfo.IME_ACTION_SEARCH;
+            case 7: return EditorInfo.IME_ACTION_SEND;
+            default: return EditorInfo.IME_ACTION_UNSPECIFIED;
+        }
+    }
+
+    private void applyInputType() {
+        int type = keyboardClass;
+        if ((type & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT) {
+            if (autocorrect) type |= InputType.TYPE_TEXT_FLAG_AUTO_CORRECT;
+            if (!suggestions) type |= InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            switch (autocapitalize) {
+                case 1: type |= InputType.TYPE_TEXT_FLAG_CAP_WORDS; break;
+                case 2: type |= InputType.TYPE_TEXT_FLAG_CAP_SENTENCES; break;
+                case 3: type |= InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS; break;
+                default: break;
+            }
+        }
+        input.setInputType(type);
+        input.setImeOptions(inputAction | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+    }
+
+    /** Whether the app handles the system back action. On Android 13 and later, and when the
+     *  manifest sets `enableOnBackInvokedCallback`, the Activity registers for back only while
+     *  the app handles it, so the system previews leaving the app the rest of the time. */
+    public void gpuiSetBackEnabled(boolean enabled) {
+        runOnUiThread(() -> {
+            backEnabled = enabled;
+            applyBackEnabled();
+        });
+    }
+
+    private void applyBackEnabled() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+        if (backEnabled && predictiveBack == null) {
+            predictiveBack = () -> nativeBack();
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, predictiveBack);
+        } else if (!backEnabled && predictiveBack != null) {
+            dispatcher.unregisterOnBackInvokedCallback(predictiveBack);
+            predictiveBack = null;
+        }
+    }
+
+    @Override protected void onDestroy() {
+        if (predictiveBack != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(predictiveBack);
+            predictiveBack = null;
+        }
+        super.onDestroy();
+    }
+
+    private static native void nativeBack();
 
     public void gpuiHideKeyboard(long session) {
         runOnUiThread(() -> {

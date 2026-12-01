@@ -1,0 +1,22 @@
+[package]
+name = "gpui-mobile-minimal"
+version = "0.1.0"
+edition = "2021"
+description = "Smallest Android app on gpui-mobile: exercises the platform hooks and logs frame times"
+publish = false
+
+[lib]
+name = "gpui_mobile_minimal"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+gpui-mobile = { path = "../..", default-features = false, features = ["a11y"] }
+gpui = { git = "https://github.com/sonorahq/gpui", rev = "d5f5fe3f3a3248dee85f57a60449abe9d645fe40", default-features = false }
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"
+log = "0.4"
+
+[profile.dev]
+# A debug build, as the shared build machine allows no release builds. The
+# dependencies get enough optimisation that frame times say something.
+opt-level = 1

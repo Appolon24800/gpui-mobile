@@ -28,14 +28,18 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // Tell NativeActivity which .so to load.
-        // This must match the cdylib / example output name.
+        // The ABIs to package, and the library NativeActivity loads. Both come
+        // from Gradle properties so another Rust entry point can reuse this
+        // project: `./gradlew assembleDebug -Pabi=x86_64
+        // -PnativeLibraryName=gpui_mobile_minimal` (see `example/minimal`).
+        val abis = (project.findProperty("abi") as String? ?: "arm64-v8a").split(',')
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += abis
         }
 
         // Forward the library name to the manifest via a placeholder.
-        manifestPlaceholders["nativeLibraryName"] = "gpui_mobile_example"
+        manifestPlaceholders["nativeLibraryName"] =
+            project.findProperty("nativeLibraryName") as String? ?: "gpui_mobile_example"
     }
 
     buildTypes {
