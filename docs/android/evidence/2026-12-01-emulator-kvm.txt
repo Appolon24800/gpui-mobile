@@ -1,0 +1,35 @@
+# Why nothing ran on the emulator on 2026-12-01 (around 23:00 CET)
+
+T3 Code device_open({ hostId: "local", deviceId: "sonora_core" }):
+
+Device sonora_core failed to boot: The simulator or emulator could not start.
+The emulator process for "sonora_core" exited with code 1 before coming online.
+
+Then, by hand, `emulator -avd sonora_core -no-audio -no-window -no-metrics -gpu auto -no-boot-anim -port 5554`:
+
+ERROR        | x86_64 emulation currently requires hardware acceleration!
+CPU acceleration status: This user doesn't have permissions to use KVM (/dev/kvm).
+The KVM line in /etc/group is: [kvm:x:991:]
+
+State at the time:
+
+crw-rw----+ 1 root kvm 10, 232 Dec  1 22:50 /dev/kvm
+# file: dev/kvm
+# owner: root
+# group: kvm
+user::rw-
+user:gdm-greeter-2:rw-
+group::rw-
+mask::rw-
+other::---
+
+`id appolon`: uid=1000(appolon) gid=1000(appolon) groups=1000(appolon),4(adm),24(cdrom),27(sudo),30(dip),46(plugdev),100(users),111(lpadmin),114(lxd)
+`getent group kvm`: kvm:x:991:   (no member)
+`sudo -n true`: sudo: interactive authentication is required
+
+The AVD is system-images/android-35/google_apis/x86_64 (config.ini: tag.id=google_apis, abi.type=x86_64,
+hw.lcd.width=1080, hw.lcd.height=2400, hw.lcd.density=420, hw.gpu.enabled=no, hw.ramSize=2G).
+
+Fix, as root, either: `setfacl -m u:appolon:rw /dev/kvm` (at once, until reboot), or
+`usermod -aG kvm appolon` (for every later login). The fix was asked from the user through
+request_secret (twice, around 23:00 and 23:45) and nobody answered before the request timed out.

@@ -1,0 +1,19 @@
+# Can [patch.crates-io] replace the crates.io gpui-pre with the sonorahq/gpui fork?
+# cargo +1.100.0 metadata --format-version 1, in a one-crate project whose Cargo.toml is
+# 2026-12-01-patch-crates-io-Cargo.toml. 2026-12-01 22:27 CET, appolon-truenas-vm.
+
+    Updating git repository `https://github.com/sonorahq/gpui`
+    Updating crates.io index
+warning: patch `gpui v0.2.2 (https://github.com/sonorahq/gpui?rev=d5f5fe3f3a3248dee85f57a60449abe9d645fe40#d5f5fe3f)` was not used in the crate graph
+help: Check that the patched package version and available features are compatible
+      with the dependency requirements. If the patch has a different version from
+      what is locked in the Cargo.lock file, run `cargo update` to use the new
+      version. This may also occur with an optional dependency that is not enabled.
+     Locking 316 packages to highest compatible versions
+      Adding gpui-pre v0.3.12 (available: v0.3.15)
+      Adding gpui-pre-collections v0.3.12 (available: v0.3.15)
+      ...
+
+Result: the patch is dropped and gpui-pre 0.3.12 is resolved from crates.io. The fork's
+package is named `gpui` (version 0.2.2), so it cannot stand in for `gpui-pre` through
+[patch]. The dependency lines in this crate's Cargo.toml are the only way.

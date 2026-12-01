@@ -1,0 +1,88 @@
+# cargo +1.100.0 check (host x86_64-unknown-linux-gnu), 2026-12-01T23:38:59+01:00, HEAD 2bea878
+warning: `package.homepage` is redundant with `package.repository`
+ --> Cargo.toml:9:12
+  |
+8 | repository = "https://github.com/itsbalamurali/gpui-mobile"
+  |              ----------------------------------------------
+9 | homepage = "https://github.com/itsbalamurali/gpui-mobile"
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `gpui-mobile` (manifest) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6m 08s
+# cargo +1.100.0 check --all-targets (host)
+warning: `package.homepage` is redundant with `package.repository`
+ --> Cargo.toml:9:12
+  |
+8 | repository = "https://github.com/itsbalamurali/gpui-mobile"
+  |              ----------------------------------------------
+9 | homepage = "https://github.com/itsbalamurali/gpui-mobile"
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `gpui-mobile` (manifest) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.42s
+# cargo +1.100.0 check --target x86_64-linux-android --features a11y
+warning: `package.homepage` is redundant with `package.repository`
+ --> Cargo.toml:9:12
+  |
+8 | repository = "https://github.com/itsbalamurali/gpui-mobile"
+  |              ----------------------------------------------
+9 | homepage = "https://github.com/itsbalamurali/gpui-mobile"
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `gpui-mobile` (manifest) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 33.34s
+# cargo +1.100.0 check --target aarch64-linux-android --features a11y
+warning: `package.homepage` is redundant with `package.repository`
+ --> Cargo.toml:9:12
+  |
+8 | repository = "https://github.com/itsbalamurali/gpui-mobile"
+  |              ----------------------------------------------
+9 | homepage = "https://github.com/itsbalamurali/gpui-mobile"
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `gpui-mobile` (manifest) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10.69s
+# cargo +1.100.0 test --lib (host)
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.14s
+# cargo +1.100.0 clippy --target x86_64-linux-android --features a11y (warnings)
+ --> Cargo.toml:9:12
+  |
+8 | repository = "https://github.com/itsbalamurali/gpui-mobile"
+    Checking gpui-mobile v0.1.0 (/home/appolon/android-port/gpui-mobile)
+warning: consider using `sort_by_key`
+   --> src/momentum.rs:143:9
+    |
+143 |         recent.sort_by(|a, b| a.time.cmp(&b.time));
+warning: casting to the same type is unnecessary (`u64` -> `u64`)
+   --> src/android/display.rs:229:24
+    |
+229 |         DisplayId::new(self.id as u64)
+warning: initializer for `thread_local` value can be made `const`
+  --> src/android/frame_source.rs:63:1
+   |
+63 | / thread_local! {
+warning: this `map_or` can be simplified
+   --> src/android/platform.rs:538:24
+    |
+538 |         let can_quit = callback.as_mut().map_or(true, |callback| callback());
+warning: the borrowed expression implements the required traits
+    --> src/android/window.rs:1653:42
+     |
+1653 |                 fling_guard.relay(event, &mut next_touch_id, |event| {
+warning: using `clone` on type `AtlasTile` which implements the `Copy` trait
+    --> src/android/window.rs:2093:28
+     |
+2093 |             return Ok(Some(tile.clone()));
+warning: using `clone` on type `AtlasTile` which implements the `Copy` trait
+    --> src/android/window.rs:2114:37
+     |
+2114 |             state.tiles.insert(key, tile.clone());
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.11s

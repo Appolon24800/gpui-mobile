@@ -1,0 +1,10 @@
+[package]
+name = "patchtest"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
+
+[patch.crates-io]
+gpui-pre = { git = "https://github.com/sonorahq/gpui", rev = "d5f5fe3f3a3248dee85f57a60449abe9d645fe40", package = "gpui" }

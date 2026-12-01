@@ -25,6 +25,26 @@ native `InputConnection`. Include `GpuiInputActivity.java` and retain the usual
 example manifest. The picker imports documents into app cache before returning
 filesystem paths; it does not require broad storage permissions.
 
+## Platform hooks
+
+GPUI declares mobile hooks as default methods of `Platform` and `PlatformWindow`;
+this crate implements them for Android. Each is additive and the `a11y` one is a
+Cargo feature, off by default, so an app that enables nothing sees no change.
+
+| Hook | Where | What the app does |
+| --- | --- | --- |
+| Lifecycle | `Platform::on_app_lifecycle` | `cx.on_app_lifecycle(\|phase, cx\| ..)`. Phases come from `Start`, `Resume`, `Pause`, `Stop`, `Destroy`, and on the host-driven path from `host::lifecycle(phase)`. |
+| Memory | `Platform::on_memory_warning` | `cx.on_memory_warning(\|cx\| ..)`. From `MainEvent::LowMemory`, or `host::trim_memory(level)` from `level` 10 on. |
+| Back | `android::back::set_handler`, `android::back::set_enabled` | A press with a handler, while enabled, is the app's; otherwise it is the `escape` keystroke it always was. `GpuiInputActivity.gpuiSetBackEnabled` registers its `OnBackInvokedCallback` only while the app handles back. `host::back()` is the host-driven entry. |
+| Insets | `insets()`, `on_insets_changed`, `visual_viewport_bounds` | `safe_area` and `ime` in `WindowInsets`; the visible viewport shrinks by the keyboard. `host::insets_changed()` from `onApplyWindowInsets`. |
+| Keyboard | `show_keyboard`, `hide_keyboard`, `set_text_input_configuration` | `gpuiConfigureIme` on the Activity applies autocorrect, capitalisation, suggestions and the action key. `gpuiPublishImeState` hands the keyboard the focused document each time it changes, and the Activity's `InputConnection` answers `getTextBeforeCursor` and friends from it. |
+| Screen readers | `a11y_init`, `a11y_tree_update` (feature `a11y`) | GPUI's tree reaches TalkBack through `accesskit_android`, whose delegate is injected into the decor view. |
+
+`example/minimal` is the smallest app on these hooks, and logs one line per rendered
+frame for timing. Build it for an Android ABI, copy its library into
+`example/android/gradle/app/src/main/jniLibs/<abi>/`, and run the example's Gradle
+project with `-Pabi=<abi> -PnativeLibraryName=gpui_mobile_minimal`.
+
 ## gpui source
 
 `Cargo.toml` builds against the `sonorahq/gpui` fork at a pinned `rev`, not the

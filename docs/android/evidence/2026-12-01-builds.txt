@@ -1,0 +1,40 @@
+# Builds on 2026-12-01, appolon-truenas-vm, cargo +1.100.0, CARGO_BUILD_JOBS=4, debug profile
+
+## example/minimal for x86_64-linux-android
+
+cd example/minimal
+ANDROID_NDK_HOME=~/Android/Sdk/ndk/28.2.13676358
+PATH+= $ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:~/Android/Sdk/cmake/3.22.1/bin
+CC_x86_64_linux_android=.../x86_64-linux-android29-clang  CXX_x86_64_linux_android=.../x86_64-linux-android29-clang++
+AR_x86_64_linux_android=.../llvm-ar  CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=.../x86_64-linux-android29-clang
+CARGO_TARGET_DIR=/home/appolon/android-port/target/gpui-mobile/minimal RUSTFLAGS="" RUSTC_WRAPPER=
+flock -w 900 /home/appolon/android-port/.link.lock timeout 3000 ionice -c 3 nice -n 10 \
+  cargo +1.100.0 build --target x86_64-linux-android
+
+    Finished `dev` profile [optimized + debuginfo] target(s) in 9m 14s   (23:29, first full build, HEAD 33bdf98 + uncommitted)
+-rwxrwxr-x 2 appolon appolon 558621216 Dec  1 22:50 .../minimal/x86_64-linux-android/debug/libgpui_mobile_minimal.so
+    Finished `dev` profile [optimized + debuginfo] target(s) in 9m 41s   (23:38, HEAD 2bea878)
+
+The profile in example/minimal/Cargo.toml sets opt-level = 1 for the whole build, so a debug
+build says something about frame times. No release build was made (machine rule).
+
+## APK
+
+cp .../libgpui_mobile_minimal.so example/android/gradle/app/src/main/jniLibs/x86_64/
+cd example/android/gradle && ANDROID_HOME=~/Android/Sdk ANDROID_NDK_HOME=~/Android/Sdk/ndk/28.2.13676358 \
+  sh ./gradlew --no-daemon assembleDebug -Pabi=x86_64 -PnativeLibraryName=gpui_mobile_minimal
+
+    BUILD SUCCESSFUL in 7m 16s  (first run: downloads AGP 9.1.0 and the AndroidX libraries; Java 8 source level
+                                 rejected a switch expression in GpuiInputActivity, fixed before this success)
+    BUILD SUCCESSFUL in 55s     (23:38, HEAD 2bea878)
+-rw-rw-r-- 1 appolon appolon 54764370 Dec  1 23:38 app/build/outputs/apk/debug/app-debug.apk
+
+The APK was built and never run: see 2026-12-01-emulator-kvm.txt.
+
+## The example app itself (example/Cargo.toml) does not build against this branch
+
+`cargo +1.100.0 metadata` in example/ resolves both `gpui 0.2.2` (git, through gpui-mobile) and
+`gpui-pre 0.3.12` (crates.io, through gpui-kit 0.9.1 and the example's own dependency line).
+Two crates of one name from different sources never meet, so the example app needs a gpui-kit
+published against the fork, or a rewrite without gpui-kit. Upstream's CI checks the example for
+iOS and Android and fails on this branch for that reason. The minimal app is the substitute.
