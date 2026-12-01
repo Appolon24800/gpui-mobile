@@ -12,11 +12,39 @@
 //!
 //! ## Integration with GPUI
 //!
-//! This crate depends on the `gpui-pre` snapshot (imported as `gpui`) for all
-//! core types: `Platform`, `PlatformWindow`, `PlatformDisplay`, `Pixels`,
-//! `DevicePixels`, `Size`, `Point`, `Bounds`, event types, text system traits,
-//! etc. It also depends on `gpui-pre-wgpu` for the GPU renderer (`WgpuRenderer`)
-//! and text system (`CosmicTextSystem`) on both platforms.
+//! This crate depends on the `gpui` crate for all core types: `Platform`,
+//! `PlatformWindow`, `PlatformDisplay`, `Pixels`, `DevicePixels`, `Size`,
+//! `Point`, `Bounds`, event types, text system traits, etc. It also depends on
+//! `gpui_wgpu` for the GPU renderer (`WgpuRenderer`) and text system
+//! (`CosmicTextSystem`) on both platforms.
+//!
+//! ### Pointing the crate at a gpui fork
+//!
+//! [`Cargo.toml`](../Cargo.toml) names the gpui sources directly: `gpui`,
+//! `gpui_wgpu`, `wgpu` and `font-kit` each carry a `git` URL and a `rev`. An
+//! application that depends on this crate must pin the same sources in its own
+//! `Cargo.toml`, or cargo builds two `gpui` crates whose types never meet.
+//! Cargo matches git sources by URL and rev, so a different `rev` is already a
+//! second crate.
+//!
+//! To move to another commit of the fork, change the `rev` of every `gpui`
+//! and `gpui_wgpu` line, and set the `wgpu` and `font-kit` revs to the ones
+//! the fork's own `Cargo.toml` pins at that commit.
+//!
+//! To work on a local clone of the fork without editing this crate, patch the
+//! git source from the application's workspace root, as Zed does:
+//!
+//! ```toml
+//! [patch."https://github.com/sonorahq/gpui"]
+//! gpui = { path = "vendor/gpui/crates/gpui" }
+//! gpui_wgpu = { path = "vendor/gpui/crates/gpui_wgpu" }
+//! [patch."https://github.com/gfx-rs/wgpu"]
+//! wgpu = { path = "vendor/wgpu" }
+//! ```
+//!
+//! A `[patch.crates-io]` entry cannot replace the published `gpui-pre`
+//! snapshot with a fork: the fork's package is named `gpui`, and cargo drops a
+//! patch that changes the package name.
 //!
 //! ## iOS
 //!

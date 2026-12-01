@@ -25,6 +25,24 @@ native `InputConnection`. Include `GpuiInputActivity.java` and retain the usual
 example manifest. The picker imports documents into app cache before returning
 filesystem paths; it does not require broad storage permissions.
 
+## gpui source
+
+`Cargo.toml` builds against the `sonorahq/gpui` fork at a pinned `rev`, not the
+`gpui-pre` snapshot on crates.io. An application that uses this crate pins the
+same `gpui`, `gpui_wgpu`, `wgpu` and `font-kit` sources, or cargo builds two
+`gpui` crates whose types never meet. To move the pin, change every `rev`
+together. To test a local clone of the fork, patch the git source from the
+application's workspace root:
+
+```toml
+[patch."https://github.com/sonorahq/gpui"]
+gpui = { path = "vendor/gpui/crates/gpui" }
+gpui_wgpu = { path = "vendor/gpui/crates/gpui_wgpu" }
+```
+
+`[patch.crates-io]` cannot substitute the fork for `gpui-pre`, because the
+package name differs. The crate documentation lists the same steps.
+
 ## Quick Start
 
 ### Prerequisites
