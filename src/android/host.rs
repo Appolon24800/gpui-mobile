@@ -56,7 +56,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{App, Application, ApplicationHandle};
+use gpui::{App, AppLifecyclePhase, Application, ApplicationHandle};
 use ndk::native_window::NativeWindow;
 
 use super::platform::{AndroidPlatform, SharedPlatform};
@@ -98,6 +98,15 @@ enum Command {
     SurfaceDestroyed,
     Resumed,
     Paused,
+    /// A phase the host reports beyond resume and pause: `onStart`, `onStop`,
+    /// `onDestroy`. `resumed` and `paused` report their own.
+    Lifecycle(AppLifecyclePhase),
+    /// Android's `onTrimMemory` level.
+    TrimMemory(u32),
+    /// The user performed the system back action.
+    Back,
+    /// The system bars, cutout or keyboard moved; the insets are read afresh.
+    InsetsChanged,
     /// Input arrives on the Java UI thread but GPUI may only be touched from the
     /// render thread, so both go through the queue like everything else.
     Touch(TouchPoint),
@@ -106,6 +115,9 @@ enum Command {
 
 /// `MotionEvent.getActionMasked()` values.
 const ACTION_DOWN: u32 = 0;
+/// `AKEY_EVENT_ACTION_DOWN` and `AKEY_EVENT_ACTION_UP`.
+const AKEY_EVENT_ACTION_DOWN: i32 = 0;
+const AKEY_EVENT_ACTION_UP: i32 = 1;
 const ACTION_UP: u32 = 1;
 const ACTION_MOVE: u32 = 2;
 const ACTION_CANCEL: u32 = 3;
@@ -229,14 +241,47 @@ fn render_thread(launch: Launch) {
                 }
                 Command::Resumed => {
                     platform.did_become_active();
+                    platform.set_lifecycle_phase(AppLifecyclePhase::Active);
                     if let Some(win) = platform.primary_window() {
                         win.set_active(true);
+                        // The root insets may only be known once the window has focus.
+                        super::jni::refresh_host_insets(&win);
                     }
                 }
                 Command::Paused => {
                     platform.did_enter_background();
+                    platform.set_lifecycle_phase(AppLifecyclePhase::Inactive);
                     if let Some(win) = platform.primary_window() {
                         win.set_active(false);
+                    }
+                }
+                Command::Lifecycle(phase) => platform.set_lifecycle_phase(phase),
+                Command::TrimMemory(level) => {
+                    // `TRIM_MEMORY_RUNNING_LOW` and every later level mean the
+                    // device is short of memory while the app still runs.
+                    if level >= 10 {
+                        platform.memory_warning();
+                    }
+                }
+                Command::Back => {
+                    if let Some(win) = platform.primary_window() {
+                        if !super::back::dispatch() {
+                            // Nothing in the app takes back: let GPUI see the
+                            // press, as an `escape` it may still use.
+                            for action in [AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP] {
+                                win.handle_key_event(AndroidKeyEvent {
+                                    key_code: super::keyboard::AKEYCODE_BACK,
+                                    action,
+                                    meta_state: 0,
+                                    unicode_char: 0,
+                                });
+                            }
+                        }
+                    }
+                }
+                Command::InsetsChanged => {
+                    if let Some(win) = platform.primary_window() {
+                        super::jni::refresh_host_insets(&win);
                     }
                 }
                 Command::Touch(point) => match platform.primary_window() {
@@ -315,6 +360,7 @@ fn on_surface_created(
             Err(err) => log::error!("gpui-main: init_window failed: {err:#}"),
         }
         existing.set_active(true);
+        super::jni::refresh_host_insets(&existing);
         return;
     }
 
@@ -324,6 +370,7 @@ fn on_surface_created(
             CURRENT_SURFACE.store(incoming, Ordering::SeqCst);
             win.set_active(true);
             log::info!("gpui-main: first window opened");
+            super::jni::refresh_host_insets(&win);
             if let Some(launch) = app.launch.take() {
                 // Without an `AndroidApp` to drive, `AndroidPlatform::run` invokes the
                 // callback immediately and returns — the shape `run_embedded` expects.
@@ -367,6 +414,35 @@ pub fn surface_destroyed() {
         }
         std::thread::sleep(Duration::from_micros(200));
     }
+}
+
+/// Reports an Activity lifecycle phase that is neither resume nor pause:
+/// `onStart` → [`AppLifecyclePhase::Foreground`], `onStop` →
+/// [`AppLifecyclePhase::Background`], `onDestroy` →
+/// [`AppLifecyclePhase::Disconnected`]. A repeat of the current phase does nothing.
+pub fn lifecycle(phase: AppLifecyclePhase) {
+    post(Command::Lifecycle(phase));
+}
+
+/// Reports `onTrimMemory(level)`. From `TRIM_MEMORY_RUNNING_LOW` (10) on, the
+/// app's memory-warning observers run.
+pub fn trim_memory(level: u32) {
+    post(Command::TrimMemory(level));
+}
+
+/// The user performed the system back action, through `OnBackInvokedCallback`
+/// or `onBackPressed`. A press the app does not handle reaches GPUI as an
+/// `escape` keystroke; the host keeps its callback registered only while
+/// `android::back::is_enabled()` says so (see `gpuiSetBackEnabled`).
+pub fn back() {
+    post(Command::Back);
+}
+
+/// The system bars, cutout or keyboard moved. Call from `onApplyWindowInsets`
+/// on the content view; the insets are read on the render thread at the next
+/// iteration.
+pub fn insets_changed() {
+    post(Command::InsetsChanged);
 }
 
 /// Deliver a whole `MotionEvent`.

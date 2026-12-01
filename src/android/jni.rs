@@ -91,6 +91,32 @@ static CONFIG_CHANGED_PENDING: AtomicBool = AtomicBool::new(false);
 /// GPUI's too.
 static BACK_DOWN_CONSUMED: AtomicBool = AtomicBool::new(false);
 
+/// A lifecycle phase the Activity reached, as one of `PHASE_*`; the deferred
+/// section hands it to the app. Zero when nothing is pending.
+static PENDING_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The Activity ran out of memory headroom.
+static MEMORY_WARNING_PENDING: AtomicBool = AtomicBool::new(false);
+
+const PHASE_ACTIVE: u8 = 1;
+const PHASE_INACTIVE: u8 = 2;
+const PHASE_BACKGROUND: u8 = 3;
+const PHASE_FOREGROUND: u8 = 4;
+const PHASE_DISCONNECTED: u8 = 5;
+
+/// The phase a `PHASE_*` code names.
+fn pending_phase(code: u8) -> Option<gpui::AppLifecyclePhase> {
+    use gpui::AppLifecyclePhase;
+    match code {
+        PHASE_ACTIVE => Some(AppLifecyclePhase::Active),
+        PHASE_INACTIVE => Some(AppLifecyclePhase::Inactive),
+        PHASE_BACKGROUND => Some(AppLifecyclePhase::Background),
+        PHASE_FOREGROUND => Some(AppLifecyclePhase::Foreground),
+        PHASE_DISCONNECTED => Some(AppLifecyclePhase::Disconnected),
+        _ => None,
+    }
+}
+
 /// Who answers a key event: GPUI or the Activity.
 ///
 /// Every key stays with GPUI except Back when nothing in the app consumed it:
@@ -848,6 +874,16 @@ pub fn run_event_loop(app: &AndroidApp) {
             resume_platform_views();
         }
 
+        // 7. Lifecycle phase and memory pressure, after the window state above
+        if let Some(platform) = PLATFORM.get() {
+            if let Some(phase) = pending_phase(PENDING_PHASE.swap(0, Ordering::Relaxed)) {
+                platform.set_lifecycle_phase(phase);
+            }
+            if MEMORY_WARNING_PENDING.swap(false, Ordering::Relaxed) {
+                platform.memory_warning();
+            }
+        }
+
         // Track active/focused state.
         if let Some(platform) = PLATFORM.get() {
             if let Some(win) = platform.primary_window() {
@@ -970,13 +1006,114 @@ fn query_system_bar_insets() -> Option<(i32, i32, i32, i32)> {
     .ok()
 }
 
-/// Recompute the window's safe area from the content rect and the system bars.
+/// The soft keyboard's edges in physical pixels as `(left, top, right, bottom)`,
+/// zero while it is hidden. `None` before API 30, where the keyboard is part of
+/// the system window insets the safe area already reads, and when the decor view
+/// has no root insets yet.
+fn query_ime_insets() -> Option<(i32, i32, i32, i32)> {
+    if unsafe { ndk_sys::android_get_device_api_level() } < 30 {
+        return None;
+    }
+    with_env(|env| {
+        let activity_obj = activity(env)?;
+        let window = env
+            .call_method(
+                &activity_obj,
+                jni::jni_str!("getWindow"),
+                jni::jni_sig!("()Landroid/view/Window;"),
+                &[],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| {
+                env.exception_clear();
+                e.to_string()
+            })?;
+        let decor = env
+            .call_method(
+                &window,
+                jni::jni_str!("getDecorView"),
+                jni::jni_sig!("()Landroid/view/View;"),
+                &[],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| {
+                env.exception_clear();
+                e.to_string()
+            })?;
+        let root = env
+            .call_method(
+                &decor,
+                jni::jni_str!("getRootWindowInsets"),
+                jni::jni_sig!("()Landroid/view/WindowInsets;"),
+                &[],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| {
+                env.exception_clear();
+                e.to_string()
+            })?;
+        if root.is_null() {
+            return Err("getRootWindowInsets returned null".into());
+        }
+        let types = env
+            .find_class(jni::jni_str!("android/view/WindowInsets$Type"))
+            .map_err(|e| e.to_string())?;
+        let ime_type = env
+            .call_static_method(&types, jni::jni_str!("ime"), jni::jni_sig!("()I"), &[])
+            .and_then(|v| v.i())
+            .map_err(|e| {
+                env.exception_clear();
+                e.to_string()
+            })?;
+        let ime = env
+            .call_method(
+                &root,
+                jni::jni_str!("getInsets"),
+                jni::jni_sig!("(I)Landroid/graphics/Insets;"),
+                &[JValue::Int(ime_type)],
+            )
+            .and_then(|v| v.l())
+            .map_err(|e| {
+                env.exception_clear();
+                e.to_string()
+            })?;
+        macro_rules! edge {
+            ($name:literal) => {
+                env.call_method(&ime, jni::jni_str!($name), jni::jni_sig!("()I"), &[])
+                    .and_then(|v| v.i())
+                    .map_err(|e| {
+                        env.exception_clear();
+                        e.to_string()
+                    })?
+            };
+        }
+        Ok((edge!("left"), edge!("top"), edge!("right"), edge!("bottom")))
+    })
+    .ok()
+}
+
+/// Recompute the window's safe area from the content rect and the system bars,
+/// and the keyboard from the IME inset. Each fires GPUI's insets callback when
+/// its value changed.
 fn refresh_safe_area(app: &AndroidApp, win: &super::window::AndroidWindow) {
     let cr = app.content_rect();
     win.update_safe_area(
         (cr.left, cr.top, cr.right, cr.bottom),
         query_system_bar_insets(),
     );
+    win.update_ime_insets(query_ime_insets());
+}
+
+/// Recompute a window's insets from the Activity's window alone, for the
+/// host-driven path that has no `AndroidApp` to read a content rect from. Each
+/// edge is the system bars' and the cutout's; the keyboard is the IME inset.
+pub(crate) fn refresh_host_insets(win: &super::window::AndroidWindow) {
+    let size = win.physical_size();
+    win.update_safe_area(
+        (0, 0, size.width.0, size.height.0),
+        query_system_bar_insets(),
+    );
+    win.update_ime_insets(query_ime_insets());
 }
 
 /// Pause all platform views when the app goes to background.
@@ -1061,12 +1198,14 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
         MainEvent::Resume { .. } => {
             log::info!("MainEvent::Resume");
             RESUME_PENDING.store(true, Ordering::Relaxed);
+            PENDING_PHASE.store(PHASE_ACTIVE, Ordering::Relaxed);
         }
 
         MainEvent::Pause => {
             log::info!("MainEvent::Pause");
             // set_active uses AtomicBool so it never blocks.
             PAUSE_PENDING.store(true, Ordering::Relaxed);
+            PENDING_PHASE.store(PHASE_INACTIVE, Ordering::Relaxed);
         }
 
         MainEvent::ConfigChanged { .. } => {
@@ -1076,10 +1215,12 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
 
         MainEvent::Start => {
             log::info!("MainEvent::Start");
+            PENDING_PHASE.store(PHASE_FOREGROUND, Ordering::Relaxed);
         }
 
         MainEvent::Stop => {
             log::info!("MainEvent::Stop");
+            PENDING_PHASE.store(PHASE_BACKGROUND, Ordering::Relaxed);
         }
 
         MainEvent::SaveState { .. } => {
@@ -1088,11 +1229,14 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
 
         MainEvent::LowMemory => {
             log::warn!("MainEvent::LowMemory — consider releasing cached resources");
+            MEMORY_WARNING_PENDING.store(true, Ordering::Relaxed);
         }
 
         MainEvent::Destroy => {
             log::info!("MainEvent::Destroy");
-
+            PENDING_PHASE.store(PHASE_DISCONNECTED, Ordering::Relaxed);
+            // The deferred section hands the phase to the app before the loop
+            // notices the quit on its next iteration.
             if let Some(platform) = PLATFORM.get() {
                 platform.quit();
             }
@@ -1449,6 +1593,54 @@ pub fn hide_keyboard_android() {
     });
     if let Some(app) = android_app() {
         app.hide_soft_input(false);
+    }
+}
+
+/// Applies the focused text input's options to the software keyboard, through
+/// `gpuiConfigureIme(int autocorrect, int autocapitalize, int suggestions, int action)`
+/// on the Activity. `autocapitalize`: 0 none, 1 words, 2 sentences, 3 characters.
+/// `action`: 0 unspecified, 1 enter, 2 done, 3 go, 4 next, 5 previous, 6 search,
+/// 7 send. An Activity without the method keeps its defaults.
+pub(crate) fn configure_ime(configuration: &gpui::TextInputConfiguration) {
+    use gpui::{Autocapitalize, TextInputAction};
+    let autocapitalize = match configuration.autocapitalize {
+        Autocapitalize::None => 0,
+        Autocapitalize::Words => 1,
+        Autocapitalize::Sentences => 2,
+        Autocapitalize::Characters => 3,
+    };
+    let action = match configuration.input_action {
+        TextInputAction::Unspecified => 0,
+        TextInputAction::Enter => 1,
+        TextInputAction::Done => 2,
+        TextInputAction::Go => 3,
+        TextInputAction::Next => 4,
+        TextInputAction::Previous => 5,
+        TextInputAction::Search => 6,
+        TextInputAction::Send => 7,
+    };
+    let result = with_env(|env| {
+        let activity = activity(env)?;
+        env.call_method(
+            &activity,
+            jni::jni_str!("gpuiConfigureIme"),
+            jni::jni_sig!("(IIII)V"),
+            &[
+                JValue::Int(configuration.autocorrect.into()),
+                JValue::Int(autocapitalize),
+                JValue::Int(configuration.suggestions.into()),
+                JValue::Int(action),
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::debug!("configure_ime: the Activity has no gpuiConfigureIme: {error}");
+        let _ = with_env(|env| {
+            env.exception_clear();
+            Ok(())
+        });
     }
 }
 

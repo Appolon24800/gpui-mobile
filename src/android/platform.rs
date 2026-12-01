@@ -35,11 +35,12 @@
 use anyhow::Result;
 use futures::channel::oneshot;
 use gpui::{
-    Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
-    ForegroundExecutor, GestureTuning, KeybindingKeystroke, Keymap, Keystroke, Menu, MenuItem,
-    OperatingSystem, PathPromptOptions, Platform, PlatformDisplay, PlatformGestures, PlatformInfo,
-    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem,
-    PlatformWindow, ScrollPhysics, Task, ThermalState, WindowAppearance, WindowParams,
+    Action, ActivityGuard, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem,
+    CursorStyle, ForegroundExecutor, GestureTuning, KeybindingKeystroke, Keymap, Keystroke, Menu,
+    MenuItem, OperatingSystem, PathPromptOptions, Platform, PlatformDisplay, PlatformGestures,
+    PlatformInfo, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTarget,
+    PlatformTextSystem, PlatformWindow, ScrollPhysics, Task, ThermalState, WindowAppearance,
+    WindowParams,
 };
 use gpui_wgpu::CosmicTextSystem;
 use parking_lot::Mutex;
@@ -158,6 +159,15 @@ struct AndroidPlatformState {
 
     /// Called when the keyboard layout changes.
     keyboard_layout_callback: Option<Box<dyn FnMut() + Send>>,
+
+    /// Called when the Activity moves to another lifecycle phase.
+    lifecycle_callback: Option<Box<dyn FnMut(AppLifecyclePhase) + Send>>,
+
+    /// The last phase given to `lifecycle_callback`; a repeat is not reported.
+    lifecycle_phase: Option<AppLifecyclePhase>,
+
+    /// Called when Android reports memory pressure.
+    memory_warning_callback: Option<Box<dyn FnMut() + Send>>,
 
     /// Called once when `MainEvent::InitWindow` has successfully created the
     /// native window.  This is where the user should set up their GPUI views.
@@ -413,6 +423,9 @@ impl AndroidPlatform {
                 reopen_callback: None,
                 open_urls_callback: None,
                 keyboard_layout_callback: None,
+                lifecycle_callback: None,
+                lifecycle_phase: None,
+                memory_warning_callback: None,
                 on_init_window_callback: None,
                 is_active: false,
                 headless,
@@ -574,6 +587,44 @@ impl AndroidPlatform {
         if let Some(mut cb) = callback {
             cb();
             self.state.lock().reopen_callback.get_or_insert(cb);
+        }
+    }
+
+    /// Reports a new Activity lifecycle phase to the app, unless it repeats the
+    /// current one. Called by the host-driven path and by the event loop.
+    pub fn set_lifecycle_phase(&self, phase: AppLifecyclePhase) {
+        let callback = {
+            let mut state = self.state.lock();
+            if state.lifecycle_phase == Some(phase) {
+                return;
+            }
+            state.lifecycle_phase = Some(phase);
+            state.lifecycle_callback.take()
+        };
+        // A recreated Activity starts with back disabled on the Java side; the
+        // app's current choice has to reach the new one.
+        if phase == AppLifecyclePhase::Foreground {
+            super::back::tell_activity(super::back::is_enabled());
+        }
+        log::info!("AndroidPlatform: lifecycle {phase:?}");
+        if let Some(mut cb) = callback {
+            cb(phase);
+            let mut state = self.state.lock();
+            if state.lifecycle_callback.is_none() {
+                state.lifecycle_callback = Some(cb);
+            }
+        }
+    }
+
+    /// Reports memory pressure to the app: Android's `onTrimMemory` or `LowMemory`.
+    pub fn memory_warning(&self) {
+        let callback = self.state.lock().memory_warning_callback.take();
+        if let Some(mut cb) = callback {
+            cb();
+            let mut state = self.state.lock();
+            if state.memory_warning_callback.is_none() {
+                state.memory_warning_callback = Some(cb);
+            }
         }
     }
 
@@ -1184,6 +1235,23 @@ impl Platform for AndroidPlatform {
         // Mobile background transitions are handled by the native app lifecycle.
     }
 
+    fn on_app_lifecycle(&self, callback: Box<dyn FnMut(AppLifecyclePhase)>) {
+        self.state.lock().lifecycle_callback = Some(unsafe {
+            // SAFETY: stored and invoked on the Android main thread only.
+            std::mem::transmute::<
+                Box<dyn FnMut(AppLifecyclePhase)>,
+                Box<dyn FnMut(AppLifecyclePhase) + Send>,
+            >(callback)
+        });
+    }
+
+    fn on_memory_warning(&self, callback: Box<dyn FnMut()>) {
+        self.state.lock().memory_warning_callback = Some(unsafe {
+            // SAFETY: stored and invoked on the Android main thread only.
+            std::mem::transmute::<Box<dyn FnMut()>, Box<dyn FnMut() + Send>>(callback)
+        });
+    }
+
     fn hide_cursor_until_mouse_moves(&self) {
         // The native mobile UI manages pointer visibility.
     }
@@ -1464,6 +1532,12 @@ impl Platform for SharedPlatform {
     }
     fn on_system_sleep(&self, callback: Box<dyn FnMut()>) {
         <AndroidPlatform as Platform>::on_system_sleep(&self.0, callback)
+    }
+    fn on_app_lifecycle(&self, callback: Box<dyn FnMut(AppLifecyclePhase)>) {
+        <AndroidPlatform as Platform>::on_app_lifecycle(&self.0, callback)
+    }
+    fn on_memory_warning(&self, callback: Box<dyn FnMut()>) {
+        <AndroidPlatform as Platform>::on_memory_warning(&self.0, callback)
     }
     fn hide_cursor_until_mouse_moves(&self) {
         <AndroidPlatform as Platform>::hide_cursor_until_mouse_moves(&self.0)

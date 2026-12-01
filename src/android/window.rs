@@ -37,8 +37,8 @@ use futures::channel::oneshot;
 use gpui::{
     self, AtlasKey, AtlasTile, Capslock, DispatchEventResult, FrameRequestSource, GpuSpecs,
     Modifiers, PlatformAtlas, PlatformDisplay, PlatformInputHandler, PlatformWindow, PromptButton,
-    PromptLevel, RequestFrameOptions, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowVisibility,
+    PromptLevel, RequestFrameOptions, TextInputConfiguration, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowInsets, WindowVisibility,
 };
 use gpui_wgpu::{wgpu, GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use parking_lot::Mutex;
@@ -279,6 +279,10 @@ struct WindowState {
     /// and the bottom inset accounts for the navigation bar / gesture area.
     safe_area_insets: SafeAreaInsets,
 
+    /// The soft keyboard's edges in physical (device) pixels, zero while it is
+    /// hidden. Reported to GPUI as `WindowInsets::ime`.
+    ime_insets: SafeAreaInsets,
+
     /// Current appearance.
     appearance: WindowAppearance,
 
@@ -403,6 +407,7 @@ impl AndroidWindow {
             height,
             scale_factor,
             safe_area_insets: SafeAreaInsets::default(),
+            ime_insets: SafeAreaInsets::default(),
             appearance: WindowAppearance::Light,
             is_active: true,
             transparent,
@@ -438,6 +443,7 @@ impl AndroidWindow {
             height,
             scale_factor,
             safe_area_insets: SafeAreaInsets::default(),
+            ime_insets: SafeAreaInsets::default(),
             appearance: WindowAppearance::Light,
             is_active: false,
             transparent: false,
@@ -1067,6 +1073,52 @@ impl AndroidWindow {
         }
     }
 
+    /// Returns the soft keyboard's edges in logical pixels, zero while hidden.
+    pub fn ime_insets_logical(&self) -> SafeAreaInsets {
+        let state = self.state.lock();
+        state.ime_insets.to_logical(state.scale_factor)
+    }
+
+    /// Stores the soft keyboard's edges in physical pixels, as
+    /// `(left, top, right, bottom)`, and, when they changed, fires the safe-area
+    /// callback, which reports both insets to GPUI, and `keyboard_height()`.
+    /// `None` means no keyboard inset is known, which is zero.
+    pub fn update_ime_insets(&self, ime: Option<(i32, i32, i32, i32)>) {
+        let (left, top, right, bottom) = ime.unwrap_or((0, 0, 0, 0));
+        let ime = SafeAreaInsets {
+            top: top.max(0) as f32,
+            bottom: bottom.max(0) as f32,
+            left: left.max(0) as f32,
+            right: right.max(0) as f32,
+        };
+        let (logical, changed) = {
+            let mut state = self.state.lock();
+            let changed = state.ime_insets != ime;
+            state.ime_insets = ime;
+            (ime.to_logical(state.scale_factor), changed)
+        };
+        if !changed {
+            return;
+        }
+        log::info!(
+            "ime_insets updated: top={:.0} bottom={:.0} left={:.0} right={:.0} (physical px)",
+            ime.top,
+            ime.bottom,
+            ime.left,
+            ime.right,
+        );
+        crate::set_keyboard_height(logical.bottom);
+        // Fire the callback outside the lock: it calls back into GPUI.
+        let cb = self.state.lock().safe_area_callback.take();
+        if let Some(mut cb) = cb {
+            cb(self.safe_area_insets_logical());
+            let mut state = self.state.lock();
+            if state.safe_area_callback.is_none() {
+                state.safe_area_callback = Some(cb);
+            }
+        }
+    }
+
     // ── state queries ─────────────────────────────────────────────────────────
 
     /// Whether the window currently has an active wgpu surface.
@@ -1258,15 +1310,17 @@ fn merge_safe_area(
     }
 }
 
-/// The safe area as GPUI's window insets.
-fn window_insets(safe_area: SafeAreaInsets) -> gpui::WindowInsets {
-    gpui::WindowInsets {
-        safe_area: gpui::Edges {
-            top: gpui::px(safe_area.top),
-            right: gpui::px(safe_area.right),
-            bottom: gpui::px(safe_area.bottom),
-            left: gpui::px(safe_area.left),
-        },
+/// The safe area and the keyboard as GPUI's window insets, in logical pixels.
+fn window_insets(safe_area: SafeAreaInsets, ime: SafeAreaInsets) -> WindowInsets {
+    let edges = |insets: SafeAreaInsets| gpui::Edges {
+        top: gpui::px(insets.top),
+        right: gpui::px(insets.right),
+        bottom: gpui::px(insets.bottom),
+        left: gpui::px(insets.left),
+    };
+    WindowInsets {
+        safe_area: edges(safe_area),
+        ime: edges(ime),
         ..Default::default()
     }
 }
@@ -1604,8 +1658,20 @@ impl PlatformWindow for AndroidPlatformWindow {
             let cb = Arc::clone(&input_cb);
             self.window.on_key_event(move |key_event| {
                 use crate::android::keyboard::{
-                    android_key_to_keystroke, AKEY_EVENT_ACTION_DOWN, AKEY_EVENT_ACTION_UP,
+                    android_key_to_keystroke, AKEYCODE_BACK, AKEY_EVENT_ACTION_DOWN,
+                    AKEY_EVENT_ACTION_UP,
                 };
+
+                // Back that the app handles is the app's, not an `escape` for
+                // GPUI. The consumed press keeps its key-up from reaching the
+                // Activity (`LAST_KEY_CONSUMED`, read by the event loop).
+                if key_event.action == AKEY_EVENT_ACTION_DOWN
+                    && key_event.key_code == AKEYCODE_BACK
+                    && super::back::dispatch()
+                {
+                    LAST_KEY_CONSUMED.store(true, std::sync::atomic::Ordering::Release);
+                    return;
+                }
 
                 // On KeyDown, dispatch text through the global callback so
                 // custom TextInput components (PENDING_TEXT) receive it.
@@ -1743,7 +1809,10 @@ impl PlatformWindow for AndroidPlatformWindow {
     }
 
     fn insets(&self) -> gpui::WindowInsets {
-        window_insets(self.window.safe_area_insets_logical())
+        window_insets(
+            self.window.safe_area_insets_logical(),
+            self.window.ime_insets_logical(),
+        )
     }
 
     fn on_insets_changed(&self, callback: Box<dyn FnMut(gpui::WindowInsets)>) {
@@ -1751,10 +1820,50 @@ impl PlatformWindow for AndroidPlatformWindow {
         let send_callback: Box<dyn FnMut(gpui::WindowInsets) + Send> =
             unsafe { std::mem::transmute(callback) };
         let send_callback = Mutex::new(send_callback);
-        self.window.on_safe_area_change(move |safe_area| {
+        let window = Arc::downgrade(&self.window);
+        self.window.on_safe_area_change(move |_| {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let insets = window_insets(
+                window.safe_area_insets_logical(),
+                window.ime_insets_logical(),
+            );
             let mut cb = send_callback.lock();
-            cb(window_insets(safe_area));
+            cb(insets);
         });
+    }
+
+    /// The whole window, less the keyboard. The Android window does not shrink
+    /// for the keyboard on the host-driven path, so GPUI's visible viewport does.
+    fn visual_viewport_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
+        let bounds = self.bounds();
+        let ime = self.window.ime_insets_logical();
+        let left = bounds.origin.x + gpui::px(ime.left);
+        let top = bounds.origin.y + gpui::px(ime.top);
+        let right = bounds.right() - gpui::px(ime.right);
+        let bottom = bounds.bottom() - gpui::px(ime.bottom);
+        gpui::Bounds::from_corners(gpui::point(left, top), gpui::point(right, bottom))
+    }
+
+    fn set_back_handler(&self, callback: Box<dyn FnMut()>) {
+        super::back::set_handler(Some(callback));
+    }
+
+    fn set_back_enabled(&self, enabled: bool) {
+        super::back::set_enabled(enabled);
+    }
+
+    fn show_soft_keyboard(&self) {
+        crate::show_keyboard();
+    }
+
+    fn hide_soft_keyboard(&self) {
+        crate::hide_keyboard();
+    }
+
+    fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
+        super::jni::configure_ime(&configuration);
     }
 
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
