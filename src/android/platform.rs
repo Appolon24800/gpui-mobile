@@ -998,6 +998,7 @@ impl PlatformGestures for AndroidGestures {
 // file pickers, etc.) are no-ops or return sensible defaults.
 
 impl Platform for AndroidPlatform {
+    fn show_cursor(&self) {}
     fn platform_info(&self) -> PlatformInfo {
         PlatformInfo {
             os: OperatingSystem::Android,
@@ -1361,6 +1362,7 @@ impl SharedPlatform {
 /// so the compiler never accidentally picks the inherent method (which may
 /// have a different return type).
 impl Platform for SharedPlatform {
+    fn show_cursor(&self) {}
     fn platform_info(&self) -> PlatformInfo {
         PlatformInfo {
             os: OperatingSystem::Android,

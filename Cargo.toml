@@ -62,7 +62,7 @@ futures      = "0.3"
 raw-window-handle = "0.6"
 
 # ── GPUI core crate (provides Platform trait, event types, geometry, etc.) ───
-gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
+gpui = { git = "https://github.com/sonorahq/gpui", rev = "d5f5fe3f3a3248dee85f57a60449abe9d645fe40", default-features = false }
 
 # ── iOS ──────────────────────────────────────────────────────────────────────
 
@@ -79,15 +79,15 @@ uuid                = { version = "1", features = ["v4", "v5"] }
 block2              = "0.6"
 
 # wgpu renderer (Metal backend on iOS/Android)
-gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.12", features = ["font-kit"] }
-wgpu = "29.0.4"
+gpui_wgpu = { git = "https://github.com/sonorahq/gpui", rev = "d5f5fe3f3a3248dee85f57a60449abe9d645fe40", features = ["font-kit"] }
+wgpu = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007" }
 
 # Text / font stack
 pathfinder_geometry = "0.5"
 smallvec            = { version = "1.6", features = ["union", "const_new"] }
 
 # font-kit (same registry package as gpui-pre-wgpu)
-font-kit = { package = "zed-font-kit", version = "0.14.1-zed" }
+font-kit = { package = "zed-font-kit", version = "0.14.1-zed", git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", default-features = false }
 
 # ── Android ──────────────────────────────────────────────────────────────────
 
@@ -110,7 +110,7 @@ android_logger = "0.15"
 
 # wgpu renderer (Vulkan backend on Android)
 # Android uses Cosmic Text and system fonts; font-kit pulls in desktop Fontconfig.
-gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.12" }
+gpui_wgpu = { git = "https://github.com/sonorahq/gpui", rev = "d5f5fe3f3a3248dee85f57a60449abe9d645fe40" }
 
 # rustc-hash is required by the PlatformKeyboardMapper trait signature
 rustc-hash = "2"
@@ -119,7 +119,7 @@ uuid       = { version = "1", features = ["v5"] }
 # ── dev ──────────────────────────────────────────────────────────────────────
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["test-support"] }
+gpui = { git = "https://github.com/sonorahq/gpui", rev = "d5f5fe3f3a3248dee85f57a60449abe9d645fe40", default-features = false, features = ["test-support"] }
 
 # ── profiles ─────────────────────────────────────────────────────────────────
 
