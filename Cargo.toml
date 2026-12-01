@@ -48,6 +48,8 @@ calendar = []
 deeplink = []
 microphone = []
 media_session = []
+# Screen reader bridge (TalkBack) for GPUI's accessibility tree.
+a11y = ["dep:accesskit_android"]
 
 [lib]
 crate-type = ["staticlib", "cdylib", "rlib"]
@@ -115,6 +117,10 @@ gpui_wgpu = { git = "https://github.com/sonorahq/gpui", rev = "d5f5fe3f3a3248dee
 # rustc-hash is required by the PlatformKeyboardMapper trait signature
 rustc-hash = "2"
 uuid       = { version = "1", features = ["v5"] }
+
+# Screen reader bridge. The embedded dex carries the delegate class it injects
+# into the Activity's view, so no Java is needed from the host.
+accesskit_android = { version = "0.7", features = ["embedded-dex"], optional = true }
 
 # ── dev ──────────────────────────────────────────────────────────────────────
 

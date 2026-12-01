@@ -149,6 +149,9 @@ pub fn size<T>(width: T, height: T) -> Size<T> {
 
 // ── sub-modules ──────────────────────────────────────────────────────────────
 
+/// Screen reader bridge, behind the `a11y` feature.
+#[cfg(feature = "a11y")]
+mod a11y;
 pub mod back;
 pub mod dispatcher;
 pub mod display;

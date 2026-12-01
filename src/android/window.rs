@@ -1338,6 +1338,9 @@ pub struct AndroidPlatformWindow {
     ime_input_callback:
         Arc<Mutex<Box<dyn FnMut(gpui::PlatformInput) -> DispatchEventResult + Send>>>,
     title: String,
+    /// The screen reader bridge, once GPUI initialises it.
+    #[cfg(feature = "a11y")]
+    a11y: Mutex<Option<accesskit_android::InjectingAdapter>>,
 }
 
 impl AndroidPlatformWindow {
@@ -1349,6 +1352,8 @@ impl AndroidPlatformWindow {
             input_handler: Rc::new(RefCell::new(None)),
             ime_input_callback: Arc::new(Mutex::new(Box::new(|_| DispatchEventResult::default()))),
             title: String::new(),
+            #[cfg(feature = "a11y")]
+            a11y: Mutex::new(None),
         }
     }
 
@@ -1865,6 +1870,27 @@ impl PlatformWindow for AndroidPlatformWindow {
     fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
         super::jni::configure_ime(&configuration);
     }
+
+    /// Connects GPUI's accessibility tree to Android's screen readers, with
+    /// the delegate injected into the Activity's decor view.
+    #[cfg(feature = "a11y")]
+    fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+        *self.a11y.lock() = super::a11y::adapter(callbacks);
+    }
+
+    /// Hands a tree update to the adapter, which ignores it until a screen
+    /// reader activated it.
+    #[cfg(feature = "a11y")]
+    fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
+        if let Some(adapter) = self.a11y.lock().as_mut() {
+            adapter.update_if_active(|| tree_update);
+        }
+    }
+
+    /// Node bounds are read from the host view's screen position on every
+    /// query, so a window move needs nothing here.
+    #[cfg(feature = "a11y")]
+    fn a11y_update_window_bounds(&self) {}
 
     fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
         // GPUI calls this when a window turns dirty; the loop draws at the
