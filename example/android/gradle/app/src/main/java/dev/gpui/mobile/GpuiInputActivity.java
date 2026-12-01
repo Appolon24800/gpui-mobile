@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Selection;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.KeyEvent;
 import android.view.ViewGroup;
@@ -34,6 +35,57 @@ public class GpuiInputActivity extends NativeActivity {
     /** Whether the app handles the system back action right now. */
     private boolean backEnabled;
     private OnBackInvokedCallback predictiveBack;
+
+    /** The focused document as native last published it. Offsets are UTF-16 units. */
+    private static final class Document {
+        final String text;
+        final int start;
+        final int end;
+        final int composingStart;
+        final int composingEnd;
+
+        Document(String text, int start, int end, int composingStart, int composingEnd) {
+            this.text = text;
+            this.start = Math.max(0, Math.min(start, text.length()));
+            this.end = Math.max(this.start, Math.min(end, text.length()));
+            this.composingStart = composingStart;
+            this.composingEnd = composingEnd;
+        }
+
+        /** `text` from `from`, moved back onto a code point boundary. */
+        private int floor(int from) {
+            while (from > 0 && from < text.length() && Character.isLowSurrogate(text.charAt(from))) from--;
+            return from;
+        }
+
+        /** `text` up to `to`, moved forward onto a code point boundary. */
+        private int ceil(int to) {
+            while (to > 0 && to < text.length() && Character.isLowSurrogate(text.charAt(to))) to++;
+            return to;
+        }
+
+        CharSequence before(int length) {
+            return text.substring(floor(Math.max(0, start - length)), start);
+        }
+
+        CharSequence after(int length) {
+            return text.substring(end, ceil(Math.min(text.length(), end + length)));
+        }
+
+        CharSequence selected() {
+            return text.substring(start, end);
+        }
+
+    }
+
+    /** The published document; read on the UI thread only, written on it too. */
+    private Document document = new Document("", 0, 0, -1, -1);
+
+    /** Native hands over the focused document after a change (see gpui-mobile's
+     *  `text_input::publish`). The keyboard's `InputConnection` reads it. */
+    public void gpuiPublishImeState(String text, int start, int end, int composingStart, int composingEnd) {
+        runOnUiThread(() -> document = new Document(text, start, end, composingStart, composingEnd));
+    }
 
     @Override protected void onCreate(Bundle state) {
         // NativeActivity's dlopen alone does not register JNI native methods.
@@ -226,8 +278,23 @@ public class GpuiInputActivity extends NativeActivity {
         @Override public InputConnection onCreateInputConnection(EditorInfo info) {
             InputConnection connection = super.onCreateInputConnection(info);
             if (connection == null) return null;
+            // The proxy's own text is empty; the keyboard starts from the document.
+            info.initialSelStart = document.start;
+            info.initialSelEnd = document.end;
             final long connectionSession = session;
             return new InputConnectionWrapper(connection, false) {
+                @Override public CharSequence getTextBeforeCursor(int length, int flags) {
+                    return document.before(length);
+                }
+                @Override public CharSequence getTextAfterCursor(int length, int flags) {
+                    return document.after(length);
+                }
+                @Override public CharSequence getSelectedText(int flags) {
+                    return document.selected();
+                }
+                @Override public int getCursorCapsMode(int reqModes) {
+                    return TextUtils.getCapsMode(document.text, document.start, reqModes);
+                }
                 @Override public boolean beginBatchEdit() {
                     if (connectionSession != session) return false;
                     depth++;

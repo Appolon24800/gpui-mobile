@@ -1644,6 +1644,43 @@ pub(crate) fn configure_ime(configuration: &gpui::TextInputConfiguration) {
     }
 }
 
+/// Hands the keyboard the focused document, through
+/// `gpuiPublishImeState(String text, int selStart, int selEnd, int composingStart,
+/// int composingEnd)` on the Activity. Offsets are UTF-16 units in `text`, the
+/// whole document. An Activity without the method keeps whatever its editor
+/// shows the keyboard.
+pub(crate) fn publish_ime_state(
+    text: &str,
+    selection: std::ops::Range<usize>,
+    composing: (usize, usize),
+) {
+    let result = with_env(|env| {
+        let activity = activity(env)?;
+        let text = env.new_string(text).map_err(|error| error.to_string())?;
+        env.call_method(
+            &activity,
+            jni::jni_str!("gpuiPublishImeState"),
+            jni::jni_sig!("(Ljava/lang/String;IIII)V"),
+            &[
+                JValue::Object(&text),
+                JValue::Int(selection.start as i32),
+                JValue::Int(selection.end as i32),
+                JValue::Int(composing.0 as i32),
+                JValue::Int(composing.1 as i32),
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    });
+    if let Err(error) = result {
+        log::debug!("publish_ime_state: the Activity has no gpuiPublishImeState: {error}");
+        let _ = with_env(|env| {
+            env.exception_clear();
+            Ok(())
+        });
+    }
+}
+
 pub(super) fn reset_keyboard_composition() {
     let session = super::text_input::new_session();
     let _ = with_env(|env| {

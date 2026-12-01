@@ -104,6 +104,48 @@ pub(super) fn drain(
     }
 }
 
+/// The document as last handed to the Activity, as a comparable key.
+static PUBLISHED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Hands the keyboard the focused document: its text, selection and composing
+/// region, read from GPUI's input handler. Called after every frame's IME
+/// edits, so what the keyboard reads back is at most one frame old; only a
+/// change reaches the Activity, through `gpuiPublishImeState`. Without this the
+/// keyboard sees an empty editor and cannot suggest, compose or delete around
+/// the caret from context.
+pub(super) fn publish(slot: &Rc<RefCell<Option<PlatformInputHandler>>>) {
+    // No RefCell borrow spans the handler calls (which run a GPUI update).
+    let Some(mut handler) = slot.borrow_mut().take() else {
+        return;
+    };
+    let snapshot = (|| {
+        let selection = handler.selected_text_range(false)?;
+        let mut adjusted = None;
+        let text = handler.text_for_range(0..usize::MAX, &mut adjusted)?;
+        let composing = handler.marked_text_range();
+        Some((text, selection.range, composing))
+    })();
+    let mut current = slot.borrow_mut();
+    if current.is_none() {
+        *current = Some(handler);
+    }
+    let Some((text, selection, composing)) = snapshot else {
+        return;
+    };
+    let composing = composing.unwrap_or(0..0);
+    let key = format!(
+        "{text}\0{}..{}\0{}..{}",
+        selection.start, selection.end, composing.start, composing.end
+    );
+    let mut published = PUBLISHED.lock();
+    if published.as_ref() == Some(&key) {
+        return;
+    }
+    *published = Some(key);
+    drop(published);
+    super::jni::publish_ime_state(&text, selection, (composing.start, composing.end));
+}
+
 pub(super) fn finish_composition(slot: &Rc<RefCell<Option<PlatformInputHandler>>>) {
     if !COMPOSING.swap(false, Ordering::AcqRel) {
         return;
