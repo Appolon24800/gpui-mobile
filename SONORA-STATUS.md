@@ -1,6 +1,6 @@
 # Sonora integration status
 
-Updated 2026-12-01 23:55 CET by Lane P (platform). Updated at the end of every work session.
+Updated 2026-12-02 00:05 CET by Lane P (platform). Updated at the end of every work session.
 See `/home/appolon/android-port/SONORA-MOBILE.md`. Evidence is under `docs/android/evidence/`.
 
 Branch `sonora/android`, pushed to `origin`. Baseline for Sonora: the latest commit below.
@@ -16,7 +16,7 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
 
 - Builds on the host: `cargo check`, `cargo check --all-targets`, `cargo test --lib`
   (46 passed), and for `x86_64-linux-android` and `aarch64-linux-android`, with and without the
-  `a11y` feature. Clippy shows eight warnings, all in files this branch did not touch.
+  `a11y` feature. Clippy shows eight warnings, each on a line that was there before this branch.
 - `c61640f` docs: how to point the crate at a gpui fork. `[patch.crates-io]` cannot replace
   `gpui-pre` with the fork (observed, `2026-12-01-patch-crates-io.txt`).
 - `ff0b2ad`, `dacc9ab` hooks on the `android-activity` path and the host-driven path:
