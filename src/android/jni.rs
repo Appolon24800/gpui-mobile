@@ -958,37 +958,100 @@ pub fn run_event_loop(app: &AndroidApp) {
     log::info!("run_event_loop: exiting main loop");
 }
 
+/// The root `WindowInsets` of the Activity's window: what the system bars, the
+/// cutout and the keyboard occupy around it. Fails while the decor view has none.
+fn root_window_insets<'local>(env: &mut jni::Env<'local>) -> Result<JObject<'local>, String> {
+    let activity = activity(env)?;
+    macro_rules! object {
+        ($target:expr, $name:literal, $sig:literal) => {{
+            let value = env
+                .call_method($target, jni::jni_str!($name), jni::jni_sig!($sig), &[])
+                .and_then(|v| v.l())
+                .map_err(|e| {
+                    env.exception_clear();
+                    e.to_string()
+                })?;
+            if value.is_null() {
+                return Err(concat!($name, " returned null").into());
+            }
+            value
+        }};
+    }
+    let window = object!(&activity, "getWindow", "()Landroid/view/Window;");
+    let decor = object!(&window, "getDecorView", "()Landroid/view/View;");
+    let root = object!(
+        &decor,
+        "getRootWindowInsets",
+        "()Landroid/view/WindowInsets;"
+    );
+    Ok(root)
+}
+
+/// The `left, top, right, bottom` fields of an `android.graphics.Insets`.
+fn inset_edges(env: &mut jni::Env, insets: &JObject) -> Result<(i32, i32, i32, i32), String> {
+    macro_rules! edge {
+        ($name:literal) => {
+            env.get_field(insets, jni::jni_str!($name), jni::jni_sig!("I"))
+                .and_then(|v| v.i())
+                .map_err(|e| {
+                    env.exception_clear();
+                    e.to_string()
+                })?
+        };
+    }
+    Ok((edge!("left"), edge!("top"), edge!("right"), edge!("bottom")))
+}
+
+/// `root.getInsets(WindowInsets.Type.<name>())` on API 30 and later.
+fn typed_insets(
+    env: &mut jni::Env,
+    root: &JObject,
+    names: &[&str],
+) -> Result<(i32, i32, i32, i32), String> {
+    let types = env
+        .find_class(jni::jni_str!("android/view/WindowInsets$Type"))
+        .map_err(|e| e.to_string())?;
+    let mut mask = 0i32;
+    for name in names {
+        let name = jni::strings::JNIString::from(*name);
+        mask |= env
+            .call_static_method(&types, name, jni::jni_sig!("()I"), &[])
+            .and_then(|v| v.i())
+            .map_err(|e| {
+                env.exception_clear();
+                e.to_string()
+            })?;
+    }
+    let insets = env
+        .call_method(
+            root,
+            jni::jni_str!("getInsets"),
+            jni::jni_sig!("(I)Landroid/graphics/Insets;"),
+            &[JValue::Int(mask)],
+        )
+        .and_then(|v| v.l())
+        .map_err(|e| {
+            env.exception_clear();
+            e.to_string()
+        })?;
+    inset_edges(env, &insets)
+}
+
 /// System-bar and display-cutout insets of the Activity window, in physical
 /// pixels as `(left, top, right, bottom)`. `None` when the decor view has no
-/// root insets yet or a JNI call fails.
+/// root insets yet or a JNI call fails. Before API 30 the system window insets
+/// stand in, and they count the keyboard, which then lands in the safe area.
 fn query_system_bar_insets() -> Option<(i32, i32, i32, i32)> {
     with_env(|env| {
-        let activity_obj = activity(env)?;
-        macro_rules! object {
-            ($target:expr, $name:literal, $sig:literal) => {{
-                let value = env
-                    .call_method($target, jni::jni_str!($name), jni::jni_sig!($sig), &[])
-                    .and_then(|v| v.l())
-                    .map_err(|e| {
-                        env.exception_clear();
-                        e.to_string()
-                    })?;
-                if value.is_null() {
-                    return Err(concat!($name, " returned null").into());
-                }
-                value
-            }};
+        let root = root_window_insets(env)?;
+        if unsafe { ndk_sys::android_get_device_api_level() } >= 30 {
+            // Not `getSystemWindowInset*`: those count the keyboard, which has
+            // its own inset and would raise the safe area's bottom while it shows.
+            return typed_insets(env, &root, &["systemBars", "displayCutout"]);
         }
-        let window = object!(&activity_obj, "getWindow", "()Landroid/view/Window;");
-        let decor = object!(&window, "getDecorView", "()Landroid/view/View;");
-        let insets = object!(
-            &decor,
-            "getRootWindowInsets",
-            "()Landroid/view/WindowInsets;"
-        );
         macro_rules! edge {
             ($name:literal) => {
-                env.call_method(&insets, jni::jni_str!($name), jni::jni_sig!("()I"), &[])
+                env.call_method(&root, jni::jni_str!($name), jni::jni_sig!("()I"), &[])
                     .and_then(|v| v.i())
                     .map_err(|e| {
                         env.exception_clear();
@@ -1015,79 +1078,8 @@ fn query_ime_insets() -> Option<(i32, i32, i32, i32)> {
         return None;
     }
     with_env(|env| {
-        let activity_obj = activity(env)?;
-        let window = env
-            .call_method(
-                &activity_obj,
-                jni::jni_str!("getWindow"),
-                jni::jni_sig!("()Landroid/view/Window;"),
-                &[],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| {
-                env.exception_clear();
-                e.to_string()
-            })?;
-        let decor = env
-            .call_method(
-                &window,
-                jni::jni_str!("getDecorView"),
-                jni::jni_sig!("()Landroid/view/View;"),
-                &[],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| {
-                env.exception_clear();
-                e.to_string()
-            })?;
-        let root = env
-            .call_method(
-                &decor,
-                jni::jni_str!("getRootWindowInsets"),
-                jni::jni_sig!("()Landroid/view/WindowInsets;"),
-                &[],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| {
-                env.exception_clear();
-                e.to_string()
-            })?;
-        if root.is_null() {
-            return Err("getRootWindowInsets returned null".into());
-        }
-        let types = env
-            .find_class(jni::jni_str!("android/view/WindowInsets$Type"))
-            .map_err(|e| e.to_string())?;
-        let ime_type = env
-            .call_static_method(&types, jni::jni_str!("ime"), jni::jni_sig!("()I"), &[])
-            .and_then(|v| v.i())
-            .map_err(|e| {
-                env.exception_clear();
-                e.to_string()
-            })?;
-        let ime = env
-            .call_method(
-                &root,
-                jni::jni_str!("getInsets"),
-                jni::jni_sig!("(I)Landroid/graphics/Insets;"),
-                &[JValue::Int(ime_type)],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| {
-                env.exception_clear();
-                e.to_string()
-            })?;
-        macro_rules! edge {
-            ($name:literal) => {
-                env.get_field(&ime, jni::jni_str!($name), jni::jni_sig!("I"))
-                    .and_then(|v| v.i())
-                    .map_err(|e| {
-                        env.exception_clear();
-                        e.to_string()
-                    })?
-            };
-        }
-        Ok((edge!("left"), edge!("top"), edge!("right"), edge!("bottom")))
+        let root = root_window_insets(env)?;
+        typed_insets(env, &root, &["ime"])
     })
     .ok()
 }
