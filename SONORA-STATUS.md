@@ -59,6 +59,16 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
   API 36 emulator.
 - `/dev/kvm` is open to every process of `appolon` through its own group, whatever udev does to
   the ACL (`docs/android/evidence/2026-12-02-emulator-kvm.md`).
+- `7bcaa2e` on API 30 and later the safe area reads `getInsets(systemBars() | displayCutout())`
+  instead of `getSystemWindowInset*`, which counts the keyboard: the bottom edge of the safe
+  area no longer rises while the keyboard shows, for a host that lets the platform read the
+  insets. Compile-verified for both Android targets with `a11y`; not run with a keyboard.
+- `d9c76be` `host::configuration_changed(Configuration { dark, density, font_scale, locale })`
+  for a host that handles a configuration change without recreating its Activity: `dark`
+  reaches `on_appearance_changed`, `density` becomes the window's scale factor with a relayout,
+  `font_scale` and `locale` are kept for `gpui_mobile::font_scale()` and `locale()` with one
+  forced frame. `GpuiHostActivity.onConfigurationChanged` forwards it. Compile-verified on both
+  targets; not run.
 
 ## In progress
 
@@ -84,20 +94,34 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
    `docs/android/PERFORMANCE.md`: a minute at idle with playback paused, a scroll, the
    fullscreen player opening, and cold start to the first presented buffer. The emulator renders
    in software, so record it as pacing only.
-5. `host::configuration_changed(dark, density, font_scale, locale)` (the application's
-   "Configuration changes" entry): `dark` through `set_appearance`, `density` as the window's
-   new scale factor with a resize, the rest as values the app reads plus one forced frame.
+5. On the same run, `agent-device settings appearance dark` and a display-size change
+   (`adb shell wm density`): the window's `lifecycle`-free path of `configuration_changed`
+   (dark through `set_appearance`, density through a scale-factor change and a relayout).
 6. Reduce the loop's idle wake-up (`IDLE_POLL_CAP`, one wake a second) once the run shows every
    source wakes the looper; a longer cap or none.
 7. The example app (`example/Cargo.toml`) cannot build on this branch: gpui-kit 0.9.1 depends
    on `gpui-pre`. Decide with upstream: a gpui-kit against the fork, or an example without
    gpui-kit. Upstream's CI checks the example and fails on this branch until then.
+8. The minimal example on the API 36 image: either `[profile.dev.package.wgpu-types]
+   debug-assertions = false` in `example/minimal/Cargo.toml` (one full rebuild of its target
+   directory) or a `gpui_wgpu` that builds its instance flags with
+   `InstanceFlags::from_env_or_default()`, after which `WGPU_DEBUG=0` is enough. Offer the
+   second to `sonorahq/gpui`.
 
 ## Blockers
 
-- The API 36 emulator `sonora_api36` is the only one running and the application lane's
-  session holds it (`DEVICE_IN_USE`, session `t3-d19b265c0e93b8c71f4707ac`). One emulator at a
-  time is the rule, so device checks wait for that session to release it or close.
+- **No GPUI debug build can render on `sonora_api36` (API 36).** Its Vulkan driver
+  (`vulkan.ranchu.so`) takes `SIGSEGV` inside `vkSetDebugUtilsObjectNameEXT` when wgpu names its
+  first descriptor set layout; `InstanceFlags::DEBUG` is set in every debug build because
+  `gpui_wgpu` calls `InstanceFlags::default()`. Sonora died 3.4 s after launch on 2026-12-02
+  07:31, before its first window; the minimal example's debug APK will do the same. The API 35
+  image does not crash. Analysis and the symbolised frames: Sonora's
+  `docs/android/evidence/2026-12-02-api36-vulkan-crash.md`. A fix belongs in `gpui_wgpu`
+  (`InstanceFlags::from_env_or_default()`, then `WGPU_DEBUG=0` on Android); `--config
+  profile.dev.package.wgpu-types.debug-assertions=false` rebuilds the whole graph and was not
+  tried further.
+- The application lane's session holds the one emulator, now `sonora_core` (API 35), for the
+  Sonora device checks (`DEVICE_IN_USE`); it releases it when its session ends.
 - A `uaccess` device loses an ACL granted with `setfacl` at the next udev event. The rule in
   `/etc/udev/rules.d/99-kvm-appolon.rules` now gives the device to group `appolon` and removes
   the tag; to undo it, delete the file and run `sudo udevadm control --reload &&
