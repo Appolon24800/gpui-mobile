@@ -63,12 +63,7 @@ use super::{
 };
 use gpui_wgpu::GpuContext;
 
-// ── stub: clipboard ───────────────────────────────────────────────────────────
-
-/// Android clipboard (thin wrapper over `ClipboardManager` via JNI).
-///
-/// A real implementation would call into Java via `jni-rs`; for now we use
-/// an in-process string store so the rest of the platform compiles.
+/// An in-memory clipboard for headless use without an Android Activity.
 #[derive(Default)]
 pub struct AndroidClipboard {
     contents: Option<String>,
@@ -702,12 +697,22 @@ impl AndroidPlatform {
 
     /// Write `text` to the clipboard.
     pub fn write_to_clipboard(&self, text: String) {
-        self.state.lock().clipboard.write(text);
+        if super::jni::activity_as_ptr().is_null() {
+            self.state.lock().clipboard.write(text);
+        } else if let Err(error) = super::clipboard::set_text(&text) {
+            log::warn!("clipboard: cannot copy text: {error}");
+        }
     }
 
     /// Read the current clipboard contents.
     pub fn read_from_clipboard(&self) -> Option<String> {
-        self.state.lock().clipboard.read()
+        if super::jni::activity_as_ptr().is_null() {
+            return self.state.lock().clipboard.read();
+        }
+        super::clipboard::get_text()
+            .inspect_err(|error| log::warn!("clipboard: cannot paste text: {error}"))
+            .ok()
+            .flatten()
     }
 
     // ── credential store ──────────────────────────────────────────────────────
@@ -1326,18 +1331,13 @@ impl Platform for AndroidPlatform {
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        self.state
-            .lock()
-            .clipboard
-            .read()
-            .map(ClipboardItem::new_string)
+        self.read_from_clipboard().map(ClipboardItem::new_string)
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
-        self.state
-            .lock()
-            .clipboard
-            .write(item.text().unwrap_or_default());
+        if let Some(text) = item.text() {
+            self.write_to_clipboard(text);
+        }
     }
 
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {

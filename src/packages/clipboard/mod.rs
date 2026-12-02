@@ -1,13 +1,13 @@
 //! Clipboard access for reading and writing text.
 //!
 //! Provides a cross-platform clipboard API backed by:
-//! - Android: ClipboardManager via JNI (through a Java helper)
+//! - Android: ClipboardManager via JNI
 //! - iOS: UIPasteboard via Objective-C
 //!
 //! Feature-gated behind `clipboard`.
 
 #[cfg(target_os = "android")]
-mod android;
+use crate::android::clipboard;
 #[cfg(target_os = "ios")]
 mod ios;
 
@@ -19,7 +19,7 @@ pub fn set_text(text: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "android")]
     {
-        android::set_text(text)
+        clipboard::set_text(text)
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
@@ -36,7 +36,7 @@ pub fn get_text() -> Result<Option<String>, String> {
     }
     #[cfg(target_os = "android")]
     {
-        android::get_text()
+        Ok(clipboard::get_text()?.filter(|text| !text.is_empty()))
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {
@@ -52,7 +52,7 @@ pub fn has_text() -> Result<bool, String> {
     }
     #[cfg(target_os = "android")]
     {
-        android::has_text()
+        Ok(clipboard::get_text()?.is_some())
     }
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     {

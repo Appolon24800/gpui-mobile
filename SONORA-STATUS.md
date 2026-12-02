@@ -1,9 +1,9 @@
 # Sonora integration status
 
-Updated 2026-12-02 by the integration run on the Ubuntu VM.
+Updated 2026-12-02 on the Ubuntu VM.
 See `/home/appolon/android-port/SONORA-MOBILE.md`. Evidence is under `docs/android/evidence/`.
 
-Branch `sonora/android`, pushed to `origin`. Baseline for Sonora: the latest commit below.
+Branch `sonora/android`, pushed to `origin`.
 The contract is `docs/android/PLATFORM-CONTRACT.md` in Sonora's `android/mobile` branch.
 
 ## Done
@@ -45,19 +45,26 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
   the GPUI SurfaceView. See Sonora's `docs/android/evidence/2026-12-02-integration/`.
   The device screenshot and snapshot failed, so the content of those frames is unverified.
 - KVM opened read-write for `appolon`, and the T3 hub booted the API 35 emulator.
+- Android GPUI copy and paste now call `ClipboardManager`, and the optional clipboard
+  package uses the same implementation. The platform checks passed on both Android
+  targets, with the default features and with `a11y` enabled.
+- Sonora built a debug APK containing both ARM64 and x86_64 libraries. The APK signature
+  and 16 KiB ZIP alignment passed verification.
 
 ## In progress
 
-- Sonora's ARM64 build. The API 36 phone image and `sonora_api36` AVD are installed.
+- The API 36 phone image and `sonora_api36` AVD are installed. Device testing awaits KVM
+  access for the T3 device hub.
 
 ## Next
 
 1. Restore KVM access and run the Sonora debug APK on the API 36 x86_64 phone
    emulator through the T3 device tools. Verify the shared views render, then validate the host's available lifecycle,
    keyboard and safe-area hooks. Save proof for each hook in the application repo.
-2. Screen reader tree: `adb shell uiautomator dump /sdcard/ui.xml` with the app in front, pull
-   it, and look for "Open the second page" and "Text field". If `a11y: no screen reader bridge`
-   is logged, the decor view already had a delegate; find a host view that has none.
+2. Verify system clipboard copy and paste in both directions between Sonora and another
+   Android app. Then inspect the minimal example's screen reader tree for "Open the second
+   page" and "Text field". If the platform logs that the decor view already has a delegate,
+   attach the bridge to a view without one.
 3. Performance on the emulator: scroll the page and read the `frame N ms` lines for intervals;
    leave it idle for a minute and count lines (none means no redraws); compare an
    `agent-device open --relaunch` with the first native frame for cold start. Record the device, the API level, the debug
@@ -77,13 +84,15 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
 ## Blockers
 
 - `sonora_api36` exited before coming online. `/dev/kvm` lost the `appolon` ACL entry,
-  and the running T3 hub lacks the `kvm` group. See Sonora's
-  `docs/android/evidence/2026-12-02-integration/api36-kvm.txt`.
+  and the running T3 hub lacks the `kvm` group. A new T3 device attempt and the SDK
+  acceleration check confirmed the same failure. See Sonora's
+  `docs/android/evidence/2026-12-02-media-clipboard/README.md`.
 - The API 35 Device screenshot request failed twice and its snapshot helper timed out.
 
 ## Unverified
 
 - Runtime behavior of the lifecycle, back, memory, keyboard and accessibility hooks.
+- Clipboard round trip through the Android system service.
 - The Java changes (`gpuiSetBackEnabled`, `gpuiConfigureIme`, `gpuiPublishImeState` and the
   `InputConnection` overrides): compiled by Gradle, never executed.
 - Whether the decor view of a `NativeActivity` has no accessibility delegate (the bridge needs

@@ -153,6 +153,7 @@ pub fn size<T>(width: T, height: T) -> Size<T> {
 #[cfg(feature = "a11y")]
 mod a11y;
 pub mod back;
+pub(crate) mod clipboard;
 pub mod dispatcher;
 pub mod display;
 mod document_picker;
