@@ -347,6 +347,9 @@ pub struct AndroidWindow {
     /// present an empty image (a black screen). One `force_render` frame
     /// repopulates it.
     force_render_once: Arc<std::sync::atomic::AtomicBool>,
+    /// The screen reader bridge follows the Activity while the GPUI window stays alive.
+    #[cfg(feature = "a11y")]
+    a11y: Mutex<Option<super::a11y::Bridge>>,
 }
 
 // SAFETY: `WindowState` is protected by a `Mutex`.
@@ -428,6 +431,8 @@ impl AndroidWindow {
             id,
             active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             force_render_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            #[cfg(feature = "a11y")]
+            a11y: Mutex::new(None),
         }))
     }
 
@@ -464,6 +469,8 @@ impl AndroidWindow {
             id: ((width as u64) << 32) | (height as u64),
             active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             force_render_once: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            #[cfg(feature = "a11y")]
+            a11y: Mutex::new(None),
         })
     }
 
@@ -572,6 +579,10 @@ impl AndroidWindow {
         self.force_render_once
             .store(true, std::sync::atomic::Ordering::Relaxed);
         drop(state);
+        #[cfg(feature = "a11y")]
+        if let Some(bridge) = self.a11y.lock().as_mut() {
+            bridge.attach();
+        }
         // That repaint is not something GPUI knows it wants: ask the loop for
         // the frame ourselves.
         super::frame_source::resume();
@@ -1338,9 +1349,6 @@ pub struct AndroidPlatformWindow {
     ime_input_callback:
         Arc<Mutex<Box<dyn FnMut(gpui::PlatformInput) -> DispatchEventResult + Send>>>,
     title: String,
-    /// The screen reader bridge, once GPUI initialises it.
-    #[cfg(feature = "a11y")]
-    a11y: Mutex<Option<accesskit_android::InjectingAdapter>>,
 }
 
 impl AndroidPlatformWindow {
@@ -1352,14 +1360,20 @@ impl AndroidPlatformWindow {
             input_handler: Rc::new(RefCell::new(None)),
             ime_input_callback: Arc::new(Mutex::new(Box::new(|_| DispatchEventResult::default()))),
             title: String::new(),
-            #[cfg(feature = "a11y")]
-            a11y: Mutex::new(None),
         }
     }
 
     /// Access the underlying `AndroidWindow`.
     pub fn inner(&self) -> &Arc<AndroidWindow> {
         &self.window
+    }
+}
+
+#[cfg(feature = "a11y")]
+impl Drop for AndroidPlatformWindow {
+    fn drop(&mut self) {
+        let bridge = self.window.a11y.lock().take();
+        drop(bridge);
     }
 }
 
@@ -1876,15 +1890,15 @@ impl PlatformWindow for AndroidPlatformWindow {
     /// the delegate injected into the Activity's decor view.
     #[cfg(feature = "a11y")]
     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
-        *self.a11y.lock() = super::a11y::adapter(callbacks);
+        *self.window.a11y.lock() = Some(super::a11y::Bridge::new(callbacks));
     }
 
     /// Hands a tree update to the adapter, which ignores it until a screen
     /// reader activated it.
     #[cfg(feature = "a11y")]
     fn a11y_tree_update(&self, tree_update: gpui::accesskit::TreeUpdate) {
-        if let Some(adapter) = self.a11y.lock().as_mut() {
-            adapter.update_if_active(|| tree_update);
+        if let Some(bridge) = self.window.a11y.lock().as_mut() {
+            bridge.update(tree_update);
         }
     }
 

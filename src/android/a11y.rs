@@ -12,102 +12,147 @@
 //! Android asks for nodes on its UI thread, from inside
 //! `AccessibilityNodeProvider`, while GPUI updates the tree on its own thread.
 //! The adapter serialises both behind its own lock; a query sees the tree of
-//! the last update, one frame old at most.
+//! the last update.
 //!
-//! AccessKit's Android adapter has no deactivation signal. After a reader turns
-//! off, GPUI goes on building tree updates and the adapter ignores them.
+//! AccessKit's Android adapter does not report when a reader turns off.
+//! GPUI stops building the tree when the adapter is detached from the old view.
 
-use std::ffi::c_void;
+use std::sync::Arc;
 
+use accesskit_android::InjectingAdapter;
 use gpui::accesskit::{ActionHandler, ActionRequest, ActivationHandler, TreeUpdate};
 use gpui::A11yCallbacks;
+use jni::{objects::JObject, refs::Weak, Env};
+use parking_lot::Mutex;
 
-/// GPUI's activation callback in the shape AccessKit's adapter calls it.
-struct TreeCallbacks(Box<dyn Fn() -> Option<TreeUpdate> + Send>);
+/// Shares the GPUI window's callbacks with the adapter for the current Android Activity.
+#[derive(Clone)]
+struct Callbacks(Arc<Mutex<A11yCallbacks>>);
 
-impl ActivationHandler for TreeCallbacks {
-    /// Android's first node query: GPUI answers with the full tree it built at
-    /// window creation, and notes that a reader is active.
+impl ActivationHandler for Callbacks {
+    /// GPUI returns its initial window node and schedules the full tree for a later frame.
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
-        (self.0)()
+        (self.0.lock().activation)()
     }
 }
 
-/// A screen reader's action, queued for the GPUI thread by GPUI's own callback.
-struct Actions(Box<dyn Fn(ActionRequest) + Send>);
-
-impl ActionHandler for Actions {
+impl ActionHandler for Callbacks {
+    /// GPUI's callback queues the action for its own thread.
     fn do_action(&mut self, request: ActionRequest) {
-        (self.0)(request)
+        (self.0.lock().action)(request)
     }
 }
 
-/// Builds the adapter for the Activity's decor view, or logs and returns `None`
-/// when no Activity is registered or the view already has a delegate (the
-/// adapter panics in that case, on the UI thread).
-pub(super) fn adapter(callbacks: A11yCallbacks) -> Option<accesskit_android::InjectingAdapter> {
-    let A11yCallbacks {
-        activation,
-        action,
-        deactivation,
-    } = callbacks;
-    drop(deactivation);
-    let (vm, host) = super::jni::with_env(|env| {
-        let activity = super::jni::activity(env)?;
-        macro_rules! call {
-            ($target:expr, $name:literal, $sig:literal) => {{
-                let value = env
-                    .call_method($target, jni::jni_str!($name), jni::jni_sig!($sig), &[])
-                    .and_then(|v| v.l())
-                    .map_err(|e| {
-                        env.exception_clear();
-                        e.to_string()
-                    })?;
-                if value.is_null() {
-                    return Err(concat!($name, " returned null").into());
-                }
-                value
-            }};
-        }
-        let window = call!(&activity, "getWindow", "()Landroid/view/Window;");
-        let decor = call!(&window, "getDecorView", "()Landroid/view/View;");
-        let delegate = env
-            .call_method(
-                &decor,
-                jni::jni_str!("getAccessibilityDelegate"),
-                jni::jni_sig!("()Landroid/view/View$AccessibilityDelegate;"),
-                &[],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| {
-                env.exception_clear();
-                e.to_string()
-            })?;
-        if !delegate.is_null() {
-            return Err("the decor view already has an accessibility delegate".into());
-        }
-        let vm = env.get_java_vm().map_err(|e| e.to_string())?;
-        let host = env.new_global_ref(&decor).map_err(|e| e.to_string())?;
-        Ok((vm.get_raw() as *mut c_void, host))
-    })
-    .inspect_err(|error| log::warn!("a11y: no screen reader bridge: {error}"))
-    .ok()?;
+/// The accessibility delegate and the identity of the view where it is installed.
+struct Attached {
+    view: Weak<JObject<'static>>,
+    adapter: InjectingAdapter,
+}
 
-    // The adapter brings its own `jni` version; the raw VM pointer and the
-    // global reference mean the same objects to both.
-    let vm = unsafe { accesskit_android::jni::JavaVM::from_raw(vm.cast()) }
-        .inspect_err(|error| log::warn!("a11y: the JVM pointer is invalid: {error}"))
-        .ok()?;
-    let mut guard = vm
-        .attach_current_thread()
-        .inspect_err(|error| log::warn!("a11y: cannot attach to the JVM: {error}"))
-        .ok()?;
-    let env = &mut *guard;
-    let host = unsafe { accesskit_android::jni::objects::JObject::from_raw(host.as_raw().cast()) };
-    Some(accesskit_android::InjectingAdapter::new(
-        env,
-        &host,
-        TreeCallbacks(activation),
-        Actions(action),
-    ))
+/// Keeps the GPUI window's accessibility callbacks across Activity recreation.
+pub(super) struct Bridge {
+    callbacks: Callbacks,
+    attached: Option<Attached>,
+}
+
+impl Bridge {
+    pub(super) fn new(callbacks: A11yCallbacks) -> Self {
+        let mut bridge = Self {
+            callbacks: Callbacks(Arc::new(Mutex::new(callbacks))),
+            attached: None,
+        };
+        bridge.attach();
+        bridge
+    }
+
+    /// Installs the delegate if the current Activity has a new decor view.
+    pub(super) fn attach(&mut self) {
+        if let Err(error) = super::jni::with_env(|env| {
+            let decor = decor_view(env)?;
+            if let Some(attached) = &self.attached {
+                if env
+                    .is_same_object(&attached.view, &decor)
+                    .map_err(|e| e.to_string())?
+                {
+                    return Ok(());
+                }
+            }
+            if self.attached.take().is_some() {
+                (self.callbacks.0.lock().deactivation)();
+            }
+            let delegate = env
+                .call_method(
+                    &decor,
+                    jni::jni_str!("getAccessibilityDelegate"),
+                    jni::jni_sig!("()Landroid/view/View$AccessibilityDelegate;"),
+                    &[],
+                )
+                .and_then(|value| value.l())
+                .map_err(|error| error.to_string())?;
+            if !delegate.is_null() {
+                return Err("the decor view already has an accessibility delegate".into());
+            }
+            let view = env
+                .new_weak_ref(&decor)
+                .map_err(|error| error.to_string())?;
+            // SAFETY: AccessKit uses a different jni version. Both wrappers use the
+            // current thread's JNI environment and the same live local reference.
+            let mut adapter_env =
+                unsafe { accesskit_android::jni::JNIEnv::from_raw(env.get_raw().cast()) }
+                    .map_err(|error| error.to_string())?;
+            let decor = unsafe {
+                accesskit_android::jni::objects::JObject::from_raw(decor.as_raw().cast())
+            };
+            let adapter = InjectingAdapter::new(
+                &mut adapter_env,
+                &decor,
+                self.callbacks.clone(),
+                self.callbacks.clone(),
+            );
+            self.attached = Some(Attached { view, adapter });
+            Ok(())
+        }) {
+            log::warn!("a11y: cannot attach screen reader bridge: {error}");
+        }
+    }
+
+    /// Delivers the latest tree within a JNI local frame so temporary references are freed.
+    pub(super) fn update(&mut self, tree: TreeUpdate) {
+        let Some(attached) = &mut self.attached else {
+            return;
+        };
+        if let Err(error) = super::jni::with_env(|_| {
+            attached.adapter.update_if_active(|| tree);
+            Ok(())
+        }) {
+            log::warn!("a11y: cannot update screen reader tree: {error}");
+        }
+    }
+}
+
+/// Finds the view whose origin matches GPUI's edge-to-edge window.
+fn decor_view<'local>(env: &mut Env<'local>) -> Result<JObject<'local>, String> {
+    let activity = super::jni::activity(env)?;
+    let window = env
+        .call_method(
+            &activity,
+            jni::jni_str!("getWindow"),
+            jni::jni_sig!("()Landroid/view/Window;"),
+            &[],
+        )
+        .and_then(|value| value.l())
+        .map_err(|error| error.to_string())?;
+    let decor = env
+        .call_method(
+            &window,
+            jni::jni_str!("getDecorView"),
+            jni::jni_sig!("()Landroid/view/View;"),
+            &[],
+        )
+        .and_then(|value| value.l())
+        .map_err(|error| error.to_string())?;
+    if decor.is_null() {
+        return Err("getDecorView returned null".into());
+    }
+    Ok(decor)
 }
