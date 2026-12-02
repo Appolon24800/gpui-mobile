@@ -107,7 +107,7 @@ const HIGH_FRAME_RATE: f32 = 120.0;
 // library fail to `dlopen` on older devices before our own code runs, so we
 // always go through `dlsym`. Keep this dynamic lookup even if `ndk` grows
 // nicer wrappers — reintroducing a static link would crash on pre-API-30.
-fn load_libandroid_symbol(name: &[u8]) -> *mut c_void {
+pub(super) fn load_libandroid_symbol(name: &[u8]) -> *mut c_void {
     debug_assert_eq!(name.last().copied(), Some(0));
     unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr().cast()) }
 }

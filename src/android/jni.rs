@@ -705,16 +705,16 @@ pub fn run_event_loop(app: &AndroidApp) {
         //
         // Blocks until something reaches the looper: a lifecycle command,
         // input, a main-thread task, or the vsync callback that
-        // `frame_source` posted for a wanted frame. The timeout only covers
-        // the delayed dispatcher tasks `platform.tick()` has to release and
-        // the clock fallback without a choreographer.
+        // `frame_source` posted for a wanted frame. A timeout only shortens
+        // the wait for a delayed dispatcher task `platform.tick()` has to
+        // release, or for the clock fallback without a choreographer.
         let timeout = super::frame_source::poll_timeout(
             PLATFORM
                 .get()
                 .and_then(|platform| platform.next_delayed_due()),
             INIT_WINDOW_DONE.load(Ordering::Relaxed) && app_is_active,
         );
-        app.poll_events(Some(timeout), |event| match event {
+        app.poll_events(timeout, |event| match event {
             PollEvent::Main(main_event) => {
                 handle_main_event(app, main_event);
             }

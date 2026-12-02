@@ -146,11 +146,14 @@ type Launch = Box<dyn FnOnce(&mut App) + Send>;
 /// that must exist before the first frame — an asset source, most importantly.
 type Configure = Box<dyn FnOnce(Application) -> Application + Send>;
 
+/// Queued by [`on_surface_ready`], run once by the render thread with `&mut App`.
+type SurfaceReady = Box<dyn FnOnce(&mut App) + Send>;
+
 /// Set by [`start_with_assets`], consumed when the app is built.
 static CONFIGURE: Mutex<Option<Configure>> = Mutex::new(None);
 
 /// Set by [`on_surface_ready`], run once the first surface opened the window.
-static SURFACE_READY: Mutex<Option<Box<dyn FnOnce(&mut App) + Send>>> = Mutex::new(None);
+static SURFACE_READY: Mutex<Option<SurfaceReady>> = Mutex::new(None);
 
 /// GPUI's application, owned by the render thread.
 struct HostApp {
@@ -409,13 +412,17 @@ fn render_thread(launch: Launch, before_surface: bool) {
         }
 
         // Sleep on the looper until a command, a dispatcher task or the vsync
-        // callback for a wanted frame arrives; the timeout only covers delayed
-        // dispatcher tasks and the clock fallback without a choreographer.
+        // callback for a wanted frame arrives; a timeout only shortens the
+        // wait for a delayed dispatcher task or for the clock fallback without
+        // a choreographer.
         let timeout = super::frame_source::poll_timeout(platform.next_delayed_due(), can_draw);
+        let timeout_ms = timeout.map_or(-1, |timeout| {
+            timeout.as_millis().min(i32::MAX as u128) as i32
+        });
         // SAFETY: called only from the thread that owns this looper.
         unsafe {
             ndk_sys::ALooper_pollOnce(
-                timeout.as_millis().min(i32::MAX as u128) as i32,
+                timeout_ms,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
