@@ -1,11 +1,10 @@
 # Sonora integration status
 
-Updated 2026-12-02 00:05 CET by Lane P (platform). Updated at the end of every work session.
+Updated 2026-12-02 by the integration run on the Ubuntu VM.
 See `/home/appolon/android-port/SONORA-MOBILE.md`. Evidence is under `docs/android/evidence/`.
 
 Branch `sonora/android`, pushed to `origin`. Baseline for Sonora: the latest commit below.
-The contract with the application lane is `docs/android/PLATFORM-CONTRACT.md` in the Sonora
-repository (`android/mobile`, `94936e40`).
+The contract is `docs/android/PLATFORM-CONTRACT.md` in Sonora's `android/mobile` branch.
 
 ## Done
 
@@ -41,20 +40,21 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
   `example/android/gradle/app/build/outputs/apk/debug/app-debug.apk` (54 MB, `assembleDebug`
   succeeded). The library was built twice, 9 min each; never run.
 
+- The Sonora app links this branch at `9768b56`. On the x86_64 API 35 `sonora_core`
+  emulator, its Activity remained resumed and SurfaceFlinger recorded presented buffers on
+  the GPUI SurfaceView. See Sonora's `docs/android/evidence/2026-12-02-integration/`.
+  The device screenshot and snapshot failed, so the content of those frames is unverified.
+- KVM opened read-write for `appolon`, and the T3 hub booted the API 35 emulator.
+
 ## In progress
 
-_Nothing._
+- Sonora's ARM64 build and API 36 phone AVD setup. The API 35 emulator is shut down.
 
 ## Next
 
-1. Get KVM access, then run the APK on `sonora_core` and observe each hook. Needs root once:
-   `setfacl -m u:appolon:rw /dev/kvm` (or `usermod -aG kvm appolon` and a new login). Then
-   `device_open`, install the APK, and read `logcat -s gpui-minimal gpui-android`: Home and
-   back for `lifecycle:` lines; `adb shell am send-trim-memory dev.gpui.mobile.example
-   RUNNING_CRITICAL` for `memory warning`; tap "open the second page" then
-   `adb shell input keyevent KEYCODE_BACK` for the handler, and the same on page 1 for the app
-   leaving; tap the field for `ime_insets updated` and `safe_area_insets updated`; type for
-   `gpuiPublishImeState`. Write each observation under `docs/android/evidence/`.
+1. Run the Sonora debug APK on the API 36 x86_64 phone emulator through the T3 device
+   tools. Verify the shared views render, then validate the host's available lifecycle,
+   keyboard and safe-area hooks. Save proof for each hook in the application repo.
 2. Screen reader tree: `adb shell uiautomator dump /sdcard/ui.xml` with the app in front, pull
    it, and look for "Open the second page" and "Text field". If `a11y: no screen reader bridge`
    is logged, the decor view already had a delegate; find a host view that has none.
@@ -76,14 +76,12 @@ _Nothing._
 
 ## Blockers
 
-- **No KVM access for `appolon`**: `/dev/kvm` is `root:kvm` with an ACL for nobody's session,
-  `appolon` is not in the `kvm` group, and `sudo` needs a password. The emulator exits with
-  "x86_64 emulation currently requires hardware acceleration". Asked twice through
-  `request_secret` (around 23:00 and 23:45), no answer. `2026-12-01-emulator-kvm.txt`.
+- The API 35 Device screenshot request failed twice and its snapshot helper timed out.
+  Retry on the API 36 phone AVD once its image finishes installing.
 
 ## Unverified
 
-- Every runtime behaviour of every hook above. Nothing ran on a device or emulator.
+- Runtime behavior of the lifecycle, back, memory, keyboard and accessibility hooks.
 - The Java changes (`gpuiSetBackEnabled`, `gpuiConfigureIme`, `gpuiPublishImeState` and the
   `InputConnection` overrides): compiled by Gradle, never executed.
 - Whether the decor view of a `NativeActivity` has no accessibility delegate (the bridge needs
