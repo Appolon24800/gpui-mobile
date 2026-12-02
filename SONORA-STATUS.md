@@ -84,8 +84,8 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
 ## Blockers
 
 - `sonora_api36` exited before coming online. `/dev/kvm` lost the `appolon` ACL entry,
-  and the running T3 hub lacks the `kvm` group. A new T3 device attempt and the SDK
-  acceleration check confirmed the same failure. See Sonora's
+  and the running T3 hub lacks the `kvm` group. At 05:55 CET on 2026-12-02 a T3 device
+  attempt and the SDK acceleration check confirmed the same failure. See Sonora's
   `docs/android/evidence/2026-12-02-media-clipboard/README.md`.
 - The API 35 Device screenshot request failed twice and its snapshot helper timed out.
 
