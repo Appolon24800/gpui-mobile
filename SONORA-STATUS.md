@@ -1,6 +1,6 @@
 # Sonora integration status
 
-Updated 2026-12-02 13:47 CET on the Ubuntu VM.
+Updated 2026-12-02 13:56 CET on the Ubuntu VM.
 See `/home/appolon/android-port/SONORA-MOBILE.md`. Evidence is under `docs/android/evidence/`.
 
 Branch `sonora/android`, pushed to `origin`.
@@ -79,11 +79,25 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
   renderer when Android reuses a native window address. The host applies density changes when
   the surface changes and takes the assets and launch callback from the same start call.
   The x86_64 Android check passed with `a11y`. [Host startup checks](docs/android/evidence/2026-12-02-host-startup.md)
+- `63dc10c` uses Android's API 30 refresh-rate callback for the initial pacing interval and
+  display mode changes. `d529288` handles deferred NativeActivity lifecycle work before the
+  loop sleeps and delivers `Disconnected` before quitting. `873a533` skips frame requests
+  while the native surface is detached. All 46 host tests passed. Android compile checks
+  passed on both architectures with `a11y`.
+  [Build and source checks](docs/android/evidence/2026-12-02-display-refresh.md)
 
 ## In progress
 
 - The frame pacing and first-frame instrumentation commits `e73876d` and `d48bd0d` are on
   `origin/sonora/android`. The Android touch checks used Sonora's older platform pin.
+- The application lane is using `sonora_core`. The minimal APK includes the refresh-rate
+  callback and has been repackaged for the host Activity. Rebuild the native library to include
+  the later lifecycle and surface fixes before measuring them.
+- **The measurement run holds the emulator `sonora_core` from 13:55 CET** (thread
+  `6d23719d`, 2026-12-02) for the minimal app and Sonora frame checks. Until this line goes,
+  it owns `docs/android/evidence/2026-12-02-frames.md`, `scripts/frame-intervals.py`,
+  `src/android/a11y.rs` and `example/minimal/src/lib.rs`; another run should not drive the
+  device or edit those files meanwhile.
 
 ## Next
 
@@ -103,6 +117,8 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
    bridge to a view without one.
 3. The same on `GpuiActivity` (`android-activity`), where `Displayed` and the first frame
    differ: check that the first `lifecycle:` line is now `foreground` (the delivered phase).
+   Exercise pause, resume and destroy after a paced animation, and confirm the last phase
+   reaches the app before the loop quits.
 4. Sonora on the emulator with the SurfaceFlinger method in Sonora's
    `docs/android/PERFORMANCE.md`: a minute at idle with playback paused, a scroll, the
    fullscreen player opening, and cold start to the first presented buffer. The emulator renders
@@ -110,8 +126,8 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
 5. On the same run, `agent-device settings appearance dark` and a display-size change
    (`adb shell wm density`): the window's `lifecycle`-free path of `configuration_changed`
    (dark through `set_appearance`, density through a scale-factor change and a relayout).
-6. Reduce the loop's idle wake-up (`IDLE_POLL_CAP`, one wake a second) once the run shows every
-   source wakes the looper; a longer cap or none.
+6. Confirm the new loop has no idle redraws and still wakes for delayed tasks. Confirm the
+   refresh-rate log follows Android on hardware with multiple display modes.
 7. The example app (`example/Cargo.toml`) cannot build on this branch: gpui-kit 0.9.1 depends
    on `gpui-pre`. Decide with upstream: a gpui-kit against the fork, or an example without
    gpui-kit. Upstream's CI checks the example and fails on this branch until then.
