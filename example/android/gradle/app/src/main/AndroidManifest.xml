@@ -128,6 +128,18 @@
                 <data android:scheme="gpui" />
             </intent-filter>
         </activity>
+        <!-- The host-driven entry point (gpui-mobile's `android::host`): a plain Activity
+             with a SurfaceView, whose render thread outlives the Activity. Not a launcher;
+             start it with `am start -n dev.gpui.mobile.example/dev.gpui.mobile.GpuiHostActivity`.
+             `enableOnBackInvokedCallback` lets it register for back only while the app handles it. -->
+        <activity
+            android:name="dev.gpui.mobile.GpuiHostActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@style/GpuiTheme"
+            android:windowSoftInputMode="adjustResize"
+            android:enableOnBackInvokedCallback="true"
+        />
         <activity
             android:name="dev.gpui.mobile.GpuiPathPicker"
             android:exported="false"

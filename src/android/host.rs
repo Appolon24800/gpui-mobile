@@ -36,6 +36,10 @@
 //! (`gpuiShowKeyboard`, `gpuiHideKeyboard`, `gpuiResetComposition`); `GpuiInputActivity`
 //! in the example project is the reference implementation.
 //!
+//! A process that the system starts with no Activity (a media button, a widget) calls
+//! [`start_before_surface_with_assets`] instead of [`start`]: its `launch` runs at once
+//! and opens the window from [`on_surface_ready`].
+//!
 //! # Threading contract
 //!
 //! - `render thread` — owns the `ALooper`, the `AndroidPlatform`, GPUI's `App` and the
@@ -143,9 +147,13 @@ type Configure = Box<dyn FnOnce(Application) -> Application + Send>;
 /// Set by [`start_with_assets`], consumed when the app is built.
 static CONFIGURE: Mutex<Option<Configure>> = Mutex::new(None);
 
+/// Set by [`on_surface_ready`], run once the first surface opened the window.
+static SURFACE_READY: Mutex<Option<Box<dyn FnOnce(&mut App) + Send>>> = Mutex::new(None);
+
 /// GPUI's application, owned by the render thread.
 struct HostApp {
-    /// Consumed when the first surface arrives.
+    /// Consumed when the first surface arrives, unless the app was started
+    /// before any surface ([`start_before_surface_with_assets`]).
     launch: Option<Launch>,
     /// Keeps the `App` alive: `Platform::run` returns immediately on this path, so
     /// nothing else holds the `Rc<AppCell>`.
@@ -165,6 +173,26 @@ fn wake_render_thread() {
     }
 }
 
+/// Queues `f` to run once on GPUI's thread, as soon as the first surface opened the
+/// native window. An app that started before any surface ([`start_before_surface_with_assets`])
+/// gets `Err` from `cx.open_window` until then, so it opens its window in `f`. A call
+/// made after the window exists runs `f` at the render thread's next iteration.
+pub fn on_surface_ready(f: impl FnOnce(&mut App) + Send + 'static) {
+    *SURFACE_READY.lock().expect("poisoned") = Some(Box::new(f));
+    wake_render_thread();
+}
+
+/// Runs the closure queued by [`on_surface_ready`] once a window exists.
+fn run_surface_ready(app: &mut HostApp, platform: &Arc<AndroidPlatform>) {
+    if platform.primary_window().is_none() {
+        return;
+    }
+    let ready = SURFACE_READY.lock().expect("poisoned").take();
+    if let (Some(ready), Some(handle)) = (ready, app.handle.as_ref()) {
+        handle.update(ready);
+    }
+}
+
 /// Like [`start`], but also registers an [`gpui::AssetSource`] on the `Application`
 /// GPUI builds on the render thread.
 ///
@@ -176,10 +204,39 @@ where
     A: gpui::AssetSource,
     F: FnOnce(&mut App) + Send + 'static,
 {
+    with_assets(assets);
+    start(launch);
+}
+
+/// Like [`start_with_assets`], for a process whose application must exist before any
+/// surface does: one the system starts for a media button, a widget or a scheduled job
+/// has no Activity. `launch` runs on GPUI's thread as soon as the render thread is up,
+/// with no window. `cx.open_window` answers `Err` until a surface exists, so the app
+/// opens its window from the closure it hands to [`on_surface_ready`]. The render thread,
+/// the platform and the `App` then outlive every Activity as with [`start_with_assets`];
+/// the first call to either starts the thread and later calls are no-ops.
+pub fn start_before_surface_with_assets<A, F>(assets: A, launch: F)
+where
+    A: gpui::AssetSource,
+    F: FnOnce(&mut App) + Send + 'static,
+{
+    with_assets(assets);
+    start_inner(launch, true);
+}
+
+/// Like [`start`], but `launch` runs at once, before any surface: see
+/// [`start_before_surface_with_assets`], which also installs an asset source.
+pub fn start_before_surface<F>(launch: F)
+where
+    F: FnOnce(&mut App) + Send + 'static,
+{
+    start_inner(launch, true);
+}
+
+fn with_assets<A: gpui::AssetSource>(assets: A) {
     *CONFIGURE.lock().expect("poisoned") = Some(Box::new(move |application: Application| {
         application.with_assets(assets)
     }));
-    start(launch);
 }
 
 /// Start the render thread. Idempotent — later calls are no-ops, which is what makes
@@ -192,16 +249,38 @@ pub fn start<F>(launch: F)
 where
     F: FnOnce(&mut App) + Send + 'static,
 {
+    start_inner(launch, false);
+}
+
+fn start_inner<F>(launch: F, before_surface: bool)
+where
+    F: FnOnce(&mut App) + Send + 'static,
+{
     let mut launch: Option<Launch> = Some(Box::new(launch));
     STARTED.get_or_init(move || {
         std::thread::Builder::new()
             .name("gpui-main".into())
-            .spawn(move || render_thread(launch.take().expect("launch closure")))
+            .spawn(move || render_thread(launch.take().expect("launch closure"), before_surface))
             .expect("spawn gpui-main");
     });
 }
 
-fn render_thread(launch: Launch) {
+/// Builds GPUI's application and runs the app's `launch` on it, once.
+fn launch_app(platform: &Arc<AndroidPlatform>, app: &mut HostApp) {
+    if let Some(launch) = app.launch.take() {
+        // Without an `AndroidApp` to drive, `AndroidPlatform::run` invokes the
+        // callback immediately and returns — the shape `run_embedded` expects.
+        // The handle is what keeps the `App` alive afterwards.
+        let mut application =
+            Application::with_platform(SharedPlatform::new(Arc::clone(platform)).into_rc());
+        if let Some(configure) = CONFIGURE.lock().expect("poisoned").take() {
+            application = configure(application);
+        }
+        app.handle = Some(application.run_embedded(launch));
+    }
+}
+
+fn render_thread(launch: Launch, before_surface: bool) {
     // SAFETY: called once, on this thread, before anything registers with the looper.
     let looper = unsafe { ndk_sys::ALooper_prepare(0) };
     assert!(
@@ -221,6 +300,9 @@ fn render_thread(launch: Launch) {
         launch: Some(launch),
         handle: None,
     };
+    if before_surface {
+        launch_app(&platform, &mut app);
+    }
 
     loop {
         // Drain into a local first: a `for` over `COMMANDS.lock()…` would keep the
@@ -281,6 +363,7 @@ fn render_thread(launch: Launch) {
                 }
             }
         }
+        run_surface_ready(&mut app, &platform);
 
         platform.tick();
         platform.flush_main_thread_tasks();
@@ -358,17 +441,7 @@ fn on_surface_created(
             win.set_active(true);
             log::info!("gpui-main: first window opened");
             refresh_insets(&win);
-            if let Some(launch) = app.launch.take() {
-                // Without an `AndroidApp` to drive, `AndroidPlatform::run` invokes the
-                // callback immediately and returns — the shape `run_embedded` expects.
-                // The handle is what keeps the `App` alive afterwards.
-                let mut application =
-                    Application::with_platform(SharedPlatform::new(Arc::clone(platform)).into_rc());
-                if let Some(configure) = CONFIGURE.lock().expect("poisoned").take() {
-                    application = configure(application);
-                }
-                app.handle = Some(application.run_embedded(launch));
-            }
+            launch_app(platform, app);
         }
         Err(err) => log::error!("gpui-main: open_window failed: {err:#}"),
     }

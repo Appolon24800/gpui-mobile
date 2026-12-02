@@ -139,7 +139,7 @@ use android_activity::{AndroidApp, MainEvent, PollEvent};
 
 use super::platform::{AndroidPlatform, SharedPlatform};
 
-use jni::objects::{JObject, JString, JValue};
+use jni::objects::{JObject, JPrimitiveArray, JString, JValue};
 use jni::JavaVM;
 use std::sync::{atomic::AtomicPtr, Mutex};
 
@@ -1846,6 +1846,190 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiMediaSession_nativeMediaSeek(
 ) {
     log::info!("nativeMediaSeek: {}ms", position_ms);
     crate::packages::media_session::notify_seek(position_ms as u64);
+}
+
+// ── JNI bridge for the example's `GpuiHostActivity` ───────────────────────────
+//
+// The reference host of the host-driven entry point (`super::host`): a plain Activity
+// with a `SurfaceView`, whose library supplies `nativeStart` (it registers the Activity
+// and starts GPUI). What follows forwards what that Activity observes; an app's own
+// host calls `super::host` directly from its own JNI entry points.
+
+/// `nativeSurfaceCreated(Surface surface, float density)`: from `surfaceCreated` and
+/// `surfaceChanged`; a repeat of the surface held is a resize.
+///
+/// # Safety
+/// Called by the JVM with a live `Surface` reference.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeSurfaceCreated(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    surface: *mut std::ffi::c_void,
+    scale: f32,
+) {
+    let _ = with_env(|env| {
+        let surface = unsafe { JObject::from_raw(env, surface as jni::sys::jobject) };
+        // SAFETY: `surface` is live for this call; `from_surface` acquires the window.
+        let window = unsafe {
+            ndk::native_window::NativeWindow::from_surface(
+                env.get_raw().cast(),
+                surface.as_raw().cast(),
+            )
+        }
+        .ok_or_else(|| "ANativeWindow_fromSurface returned null".to_string())?;
+        super::host::surface_created(window, scale);
+        Ok(())
+    });
+}
+
+/// `nativeSurfaceDestroyed()`: blocks until the render thread released the surface.
+///
+/// # Safety
+/// Must only be called from the JVM.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeSurfaceDestroyed(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) {
+    super::host::surface_destroyed();
+}
+
+/// `nativeResumed()` and `nativePaused()`, from `onResume` and `onPause`.
+///
+/// # Safety
+/// Must only be called from the JVM.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeResumed(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) {
+    super::host::resumed();
+}
+
+/// # Safety
+/// Must only be called from the JVM.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativePaused(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) {
+    super::host::paused();
+}
+
+/// `nativeLifecycle(int phase)`: 1 foreground, 2 active, 3 inactive, 4 background,
+/// 5 disconnected, from `onStart`, `onResume`, `onPause`, `onStop` and `onDestroy`.
+///
+/// # Safety
+/// Must only be called from the JVM.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeLifecycle(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    phase: i32,
+) {
+    use gpui::AppLifecyclePhase as Phase;
+    let phase = match phase {
+        1 => Phase::Foreground,
+        2 => Phase::Active,
+        3 => Phase::Inactive,
+        4 => Phase::Background,
+        _ => Phase::Disconnected,
+    };
+    super::host::lifecycle(phase);
+}
+
+/// `nativeTrimMemory(int level)`, from `onTrimMemory`.
+///
+/// # Safety
+/// Must only be called from the JVM.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeTrimMemory(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    level: i32,
+) {
+    super::host::trim_memory(level.max(0) as u32);
+}
+
+/// `nativeBack()`, from the `OnBackInvokedCallback`.
+///
+/// # Safety
+/// Must only be called from the JVM.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeBack(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) {
+    super::host::back();
+}
+
+/// `nativeInsetsChanged()`, from `onApplyWindowInsets` on the content view.
+///
+/// # Safety
+/// Must only be called from the JVM.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeInsetsChanged(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+) {
+    super::host::insets_changed();
+}
+
+/// `nativeMotion(int action, int actionIndex, int[] ids, float[] xs, float[] ys)`, from
+/// `onTouchEvent` with every pointer in index order. Returns whether GPUI took the
+/// touch; `false` leaves it to the view hierarchy (a platform view).
+///
+/// # Safety
+/// Called by the JVM with live array references of equal length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeMotion(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    action: i32,
+    action_index: i32,
+    ids: *mut std::ffi::c_void,
+    xs: *mut std::ffi::c_void,
+    ys: *mut std::ffi::c_void,
+) -> u8 {
+    let taken = with_env(|env| {
+        let (ids, xs, ys) = unsafe {
+            let array = |raw: *mut std::ffi::c_void| {
+                JObject::from_raw(env, raw as jni::sys::jobject).as_raw() as jni::sys::jarray
+            };
+            (
+                JPrimitiveArray::<jni::sys::jlong>::from_raw(env, array(ids)),
+                JPrimitiveArray::<jni::sys::jfloat>::from_raw(env, array(xs)),
+                JPrimitiveArray::<jni::sys::jfloat>::from_raw(env, array(ys)),
+            )
+        };
+        let count = ids.len(env).map_err(|error| error.to_string())?;
+        let mut pointers = Vec::with_capacity(count);
+        for index in 0..count {
+            let mut id = [0i64];
+            let mut x = [0f32];
+            let mut y = [0f32];
+            ids.get_region(env, index as jni::sys::jsize, &mut id)
+                .map_err(|error| error.to_string())?;
+            xs.get_region(env, index as jni::sys::jsize, &mut x)
+                .map_err(|error| error.to_string())?;
+            ys.get_region(env, index as jni::sys::jsize, &mut y)
+                .map_err(|error| error.to_string())?;
+            pointers.push(super::host::Pointer {
+                id: id[0] as i32,
+                x: x[0],
+                y: y[0],
+            });
+        }
+        Ok(super::host::motion_event(
+            action.max(0) as u32,
+            action_index.max(0) as usize,
+            &pointers,
+        ))
+    });
+    match taken {
+        Ok(true) => 1,
+        _ => 0,
+    }
 }
 
 #[cfg(test)]

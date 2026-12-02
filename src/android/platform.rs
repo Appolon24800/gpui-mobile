@@ -118,6 +118,33 @@ impl AndroidCredentialStore {
 
 // ── platform state ────────────────────────────────────────────────────────────
 
+/// The app's lifecycle callback and the phases around it. A phase the host reports
+/// before the app registered a callback is delivered once it does: an app that starts
+/// with its first surface otherwise never hears that it is active.
+#[derive(Default)]
+struct LifecycleState {
+    callback: Option<Box<dyn FnMut(AppLifecyclePhase) + Send>>,
+    /// The last phase the host reported; a repeat is not reported again.
+    phase: Option<AppLifecyclePhase>,
+    /// The last phase the callback received.
+    delivered: Option<AppLifecyclePhase>,
+}
+
+/// Passes `phase` to the app's callback, if it has one, and remembers it as delivered.
+/// The callback is taken out while it runs, so it can register its own replacement.
+fn deliver_lifecycle(lifecycle: &Arc<std::sync::Mutex<LifecycleState>>, phase: AppLifecyclePhase) {
+    let callback = lifecycle.lock().expect("poisoned").callback.take();
+    let Some(mut callback) = callback else {
+        return;
+    };
+    callback(phase);
+    let mut state = lifecycle.lock().expect("poisoned");
+    state.delivered = Some(phase);
+    if state.callback.is_none() {
+        state.callback = Some(callback);
+    }
+}
+
 struct AndroidPlatformState {
     // ── executors ─────────────────────────────────────────────────────────────
     /// Shared between `background_executor` and `foreground_executor`.
@@ -155,11 +182,10 @@ struct AndroidPlatformState {
     /// Called when the keyboard layout changes.
     keyboard_layout_callback: Option<Box<dyn FnMut() + Send>>,
 
-    /// Called when the Activity moves to another lifecycle phase.
-    lifecycle_callback: Option<Box<dyn FnMut(AppLifecyclePhase) + Send>>,
-
-    /// The last phase given to `lifecycle_callback`; a repeat is not reported.
-    lifecycle_phase: Option<AppLifecyclePhase>,
+    /// Called when the Activity moves to another lifecycle phase, the last phase the
+    /// host reported and the last one the callback received. Shared with the task
+    /// that delivers a phase reported before the app asked for one.
+    lifecycle: Arc<std::sync::Mutex<LifecycleState>>,
 
     /// Called when Android reports memory pressure.
     memory_warning_callback: Option<Box<dyn FnMut() + Send>>,
@@ -418,8 +444,7 @@ impl AndroidPlatform {
                 reopen_callback: None,
                 open_urls_callback: None,
                 keyboard_layout_callback: None,
-                lifecycle_callback: None,
-                lifecycle_phase: None,
+                lifecycle: Arc::default(),
                 memory_warning_callback: None,
                 on_init_window_callback: None,
                 is_active: false,
@@ -588,27 +613,22 @@ impl AndroidPlatform {
     /// Reports a new Activity lifecycle phase to the app, unless it repeats the
     /// current one. Called by the host-driven path and by the event loop.
     pub fn set_lifecycle_phase(&self, phase: AppLifecyclePhase) {
-        let callback = {
-            let mut state = self.state.lock();
-            if state.lifecycle_phase == Some(phase) {
+        let lifecycle = Arc::clone(&self.state.lock().lifecycle);
+        {
+            let mut state = lifecycle.lock().expect("poisoned");
+            if state.phase == Some(phase) {
                 return;
             }
-            state.lifecycle_phase = Some(phase);
-            state.lifecycle_callback.take()
-        };
+            state.phase = Some(phase);
+        }
         // A recreated Activity starts with back disabled on the Java side; the
         // app's current choice has to reach the new one.
         if phase == AppLifecyclePhase::Foreground {
             super::back::tell_activity(super::back::is_enabled());
         }
         log::info!("AndroidPlatform: lifecycle {phase:?}");
-        if let Some(mut cb) = callback {
-            cb(phase);
-            let mut state = self.state.lock();
-            if state.lifecycle_callback.is_none() {
-                state.lifecycle_callback = Some(cb);
-            }
-        }
+        // Without a callback yet the phase stays owed; registering one delivers it.
+        deliver_lifecycle(&lifecycle, phase);
     }
 
     /// Reports memory pressure to the app: Android's `onTrimMemory` or `LowMemory`.
@@ -1241,13 +1261,33 @@ impl Platform for AndroidPlatform {
     }
 
     fn on_app_lifecycle(&self, callback: Box<dyn FnMut(AppLifecyclePhase)>) {
-        self.state.lock().lifecycle_callback = Some(unsafe {
+        let callback: Box<dyn FnMut(AppLifecyclePhase) + Send> = unsafe {
             // SAFETY: stored and invoked on the Android main thread only.
             std::mem::transmute::<
                 Box<dyn FnMut(AppLifecyclePhase)>,
                 Box<dyn FnMut(AppLifecyclePhase) + Send>,
             >(callback)
-        });
+        };
+        let (lifecycle, replay) = {
+            let state = self.state.lock();
+            let lifecycle = Arc::clone(&state.lifecycle);
+            let replay = {
+                let mut lifecycle_state = lifecycle.lock().expect("poisoned");
+                lifecycle_state.callback = Some(callback);
+                match lifecycle_state.phase {
+                    // A phase that arrived before this registration is owed to the app.
+                    Some(phase) if lifecycle_state.delivered != Some(phase) => Some(phase),
+                    _ => None,
+                }
+            };
+            (lifecycle, replay)
+        };
+        if let Some(phase) = replay {
+            // On the main thread, never here: GPUI registers its callback while
+            // it holds the app, and delivering would borrow it twice.
+            let dispatcher = Arc::clone(&self.state.lock().dispatcher);
+            dispatcher.dispatch_on_main_thread(move || deliver_lifecycle(&lifecycle, phase));
+        }
     }
 
     fn on_memory_warning(&self, callback: Box<dyn FnMut()>) {
