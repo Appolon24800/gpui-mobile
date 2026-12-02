@@ -48,19 +48,19 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
 
 ## In progress
 
-- Sonora's ARM64 build and API 36 phone AVD setup. The API 35 emulator is shut down.
+- Sonora's ARM64 build. The API 36 phone image and `sonora_api36` AVD are installed.
 
 ## Next
 
-1. Run the Sonora debug APK on the API 36 x86_64 phone emulator through the T3 device
-   tools. Verify the shared views render, then validate the host's available lifecycle,
+1. Restore KVM access and run the Sonora debug APK on the API 36 x86_64 phone
+   emulator through the T3 device tools. Verify the shared views render, then validate the host's available lifecycle,
    keyboard and safe-area hooks. Save proof for each hook in the application repo.
 2. Screen reader tree: `adb shell uiautomator dump /sdcard/ui.xml` with the app in front, pull
    it, and look for "Open the second page" and "Text field". If `a11y: no screen reader bridge`
    is logged, the decor view already had a delegate; find a host view that has none.
 3. Performance on the emulator: scroll the page and read the `frame N ms` lines for intervals;
-   leave it idle for a minute and count lines (none means no redraws); `adb shell am start -W`
-   plus the first `frame` line for cold start. Record the device, the API level, the debug
+   leave it idle for a minute and count lines (none means no redraws); compare an
+   `agent-device open --relaunch` with the first native frame for cold start. Record the device, the API level, the debug
    build caveat, and the method in `docs/android/evidence/`.
 4. Host-driven path on the emulator: either a small Java `Activity` in the example that calls
    `set_host_activity`, `start`, `surface_created`, `resumed`, `lifecycle`, `back`,
@@ -76,8 +76,10 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
 
 ## Blockers
 
+- `sonora_api36` exited before coming online. `/dev/kvm` lost the `appolon` ACL entry,
+  and the running T3 hub lacks the `kvm` group. See Sonora's
+  `docs/android/evidence/2026-12-02-integration/api36-kvm.txt`.
 - The API 35 Device screenshot request failed twice and its snapshot helper timed out.
-  Retry on the API 36 phone AVD once its image finishes installing.
 
 ## Unverified
 
