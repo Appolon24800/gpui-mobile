@@ -1,6 +1,6 @@
 # Sonora integration status
 
-Updated 2026-12-02 11:26 CET on the Ubuntu VM.
+Updated 2026-12-02 13:47 CET on the Ubuntu VM.
 See `/home/appolon/android-port/SONORA-MOBILE.md`. Evidence is under `docs/android/evidence/`.
 
 Branch `sonora/android`, pushed to `origin`.
@@ -72,11 +72,18 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
   `font_scale` and `locale` are kept for `gpui_mobile::font_scale()` and `locale()` with one
   forced frame. `GpuiHostActivity.onConfigurationChanged` forwards it. Compile-verified on both
   targets; not run.
+- `8e9a16a` assigns `gpui_mobile_minimal` to both Activities in the minimal APK. Gradle's merged
+  manifest and the library's exported JNI entry points confirm the host Activity can find its
+  library. The device launch still needs a check.
+- `6e73e6f` gives each surface-destroy command its own acknowledgement and keeps the existing
+  renderer when Android reuses a native window address. The host applies density changes when
+  the surface changes and takes the assets and launch callback from the same start call.
+  The x86_64 Android check passed with `a11y`. [Host startup checks](docs/android/evidence/2026-12-02-host-startup.md)
 
 ## In progress
 
-- The frame pacing and first-frame instrumentation commits `e73876d` and `d48bd0d` are
-  local. The Android touch checks used Sonora's older platform pin.
+- The frame pacing and first-frame instrumentation commits `e73876d` and `d48bd0d` are on
+  `origin/sonora/android`. The Android touch checks used Sonora's older platform pin.
 
 ## Next
 
@@ -84,7 +91,9 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
    order (`host: launching before the surface`, `no window yet`, `lifecycle: foreground`,
    `active`, `host: the surface is ready`), then one minute at idle, the animation and a scroll
    of the list through `scripts/frame-intervals.py`, cold start from `frame 1 first +T ms`
-   over five launches. Save the logs under `docs/android/evidence/2026-12-02-frames.md`.
+   over five launches. Repackage with `-Pabi=x86_64 -PnativeLibraryName=gpui_mobile_minimal`.
+   Open `dev.gpui.mobile.example` through the device tool with `--activity
+   dev.gpui.mobile.GpuiHostActivity`. Save the logs under `docs/android/evidence/2026-12-02-frames.md`.
 2. The hooks on the same run: tap to page 2 and the system back action (the `OnBackInvokedCallback`
    is registered only on page 2), the text field with the keyboard (ime inset, typed text),
    `adb shell am send-trim-memory dev.gpui.mobile.example RUNNING_CRITICAL`, a rotation (the
@@ -143,5 +152,7 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
   and whether TalkBack reads the tree.
 - Whether `getInsets(ime())` is zero once the window resized under `adjustResize`, and the
   keyboard inset before API 30 (expected in `safe_area.bottom` there).
+- Rapid surface recreation, including a destroy queued before the render thread handles create,
+  and density changes on the updated host-driven path.
 - Performance: no frame time, idle behaviour or cold start was measured on this branch.
 - iOS build. The `aarch64-linux-android` build type-checks and was never run.
