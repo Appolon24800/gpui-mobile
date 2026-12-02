@@ -388,7 +388,9 @@ fn render_thread(launch: Launch, before_surface: bool) {
             super::frame_source::schedule_frame();
         }
         let window = platform.primary_window();
-        let can_draw = window.as_ref().is_some_and(|win| win.is_active());
+        // Android may resume the Activity before it creates the replacement surface.
+        let can_draw = !CURRENT_SURFACE.load(Ordering::Relaxed).is_null()
+            && window.as_ref().is_some_and(|win| win.is_active());
         if can_draw && super::frame_source::take_frame() {
             if let Some(win) = &window {
                 win.request_frame();

@@ -1158,9 +1158,10 @@ impl AndroidWindow {
 
     // ── state queries ─────────────────────────────────────────────────────────
 
-    /// Whether the window currently has an active wgpu surface.
+    /// Whether the window has an attached native surface. The renderer can
+    /// outlive it to keep its texture atlas and pipelines for the next surface.
     pub fn has_surface(&self) -> bool {
-        self.state.lock().renderer.is_some()
+        self.state.lock().native_window.is_some()
     }
 
     /// Returns the sprite atlas from the renderer, if available.

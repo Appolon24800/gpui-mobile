@@ -911,7 +911,7 @@ pub fn run_event_loop(app: &AndroidApp) {
         // Track active/focused state.
         if let Some(platform) = PLATFORM.get() {
             if let Some(win) = platform.primary_window() {
-                let is_active = win.is_active();
+                let is_active = win.is_active() && win.has_surface();
                 if is_active != app_is_active {
                     log::info!(
                         "run_event_loop: active {} -> {} (iter={})",
@@ -930,16 +930,15 @@ pub fn run_event_loop(app: &AndroidApp) {
         // Deferred initialisation callbacks (runs once).
         if !INIT_WINDOW_DONE.load(Ordering::Relaxed) {
             if let Some(platform) = PLATFORM.get() {
-                if platform.primary_window().is_some() {
+                if let Some(win) = platform.primary_window().filter(|win| win.has_surface()) {
                     if let Some(finish_cb) = platform.take_finish_launching_callback() {
                         log::info!("invoking finish_launching callback (iter={})", iteration);
                         finish_cb();
                     }
 
                     if let Some(init_cb) = platform.take_on_init_window_callback() {
-                        let win = platform.primary_window().unwrap();
                         log::info!("invoking on_init_window callback (iter={})", iteration);
-                        init_cb(win);
+                        init_cb(Arc::clone(&win));
                     }
 
                     INIT_WINDOW_DONE.store(true, Ordering::Relaxed);
@@ -948,9 +947,7 @@ pub fn run_event_loop(app: &AndroidApp) {
 
                     // Render first frame immediately.
                     platform.flush_main_thread_tasks();
-                    if let Some(win) = platform.primary_window() {
-                        win.request_frame();
-                    }
+                    win.request_frame();
                 }
             }
         }
