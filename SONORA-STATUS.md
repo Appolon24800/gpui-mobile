@@ -91,6 +91,8 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
 
 ## Unverified
 
+- The Sonora APK now includes a host for `GpuiPathPicker.openFiles(Activity, boolean)`.
+  Verify the system picker result on Android for a file selection and cancellation.
 - Runtime behavior of the lifecycle, back, memory, keyboard and accessibility hooks.
 - Clipboard round trip through the Android system service.
 - The Java changes (`gpuiSetBackEnabled`, `gpuiConfigureIme`, `gpuiPublishImeState` and the
