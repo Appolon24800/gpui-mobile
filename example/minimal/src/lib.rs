@@ -24,13 +24,17 @@
 //! - one `frame` log line per rendered frame: `frame N first +T ms` for the
 //!   first one, `T` ms since `android_main` was entered, then `frame N I`
 //!   with the interval `I` since the previous render in ms
+//! - after a tap on a button, the next `frame` line says how many ms passed
+//!   between GPUI receiving the tap and starting that render: the wait the
+//!   frame pacer added (none on an idle screen, at most one refresh while
+//!   an animation runs)
 //!
 //! Frame pacing and idle behaviour are read from those lines: scroll the list
 //! or start the animation and take the intervals, then leave it alone and
 //! count the lines (none means no redraws). The method is in
 //! `docs/android/evidence/`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -45,6 +49,8 @@ thread_local! {
     /// The lifecycle and memory observers, which only live while kept.
     static SUBSCRIPTIONS: RefCell<Vec<gpui::Subscription>> =
         const { RefCell::new(Vec::new()) };
+    /// When GPUI received the last tap on a button, for the next frame's line.
+    static TAPPED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// When `android_main` was entered; the first frame's log gives its distance.
@@ -116,7 +122,10 @@ impl Root {
             .child(label)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| action(this, cx)),
+                cx.listener(move |this, _, _, cx| {
+                    TAPPED.with(|tapped| tapped.set(Some(Instant::now())));
+                    action(this, cx)
+                }),
             )
     }
 }
@@ -140,6 +149,13 @@ impl Render for Root {
             ),
         }
         self.last_frame = Some(now);
+        if let Some(tapped) = TAPPED.with(Cell::take) {
+            log::info!(
+                "frame {} {:.2} ms after the tap",
+                self.frames,
+                (now - tapped).as_secs_f64() * 1000.0
+            );
+        }
         self.tick = self.tick.wrapping_add(1);
         if self.animating {
             window.request_animation_frame();

@@ -440,6 +440,7 @@ fn on_surface_created(
     SURFACE_RELEASED.store(false, Ordering::SeqCst);
 
     let incoming = window.ptr().as_ptr();
+    let started = std::time::Instant::now();
     if CURRENT_SURFACE.load(Ordering::SeqCst) == incoming {
         // `surfaceChanged` for a surface we are already rendering into: the size may
         // have changed, but the Vulkan surface must not be rebuilt.
@@ -457,7 +458,10 @@ fn on_surface_created(
         match existing.init_window(window, gpu) {
             Ok(()) => {
                 CURRENT_SURFACE.store(incoming, Ordering::SeqCst);
-                log::info!("gpui-main: surface re-attached to existing window");
+                log::info!(
+                    "gpui-main: surface re-attached to existing window in {} ms",
+                    started.elapsed().as_millis()
+                );
                 // The Java `InputProxy` died with the old Activity while GPUI still
                 // considers the same field focused; ask the new Activity for the IME.
                 super::jni::restore_keyboard();
@@ -474,7 +478,10 @@ fn on_surface_created(
         Ok(win) => {
             CURRENT_SURFACE.store(incoming, Ordering::SeqCst);
             win.set_active(true);
-            log::info!("gpui-main: first window opened");
+            log::info!(
+                "gpui-main: first window opened, renderer in {} ms",
+                started.elapsed().as_millis()
+            );
             refresh_insets(&win);
             launch_app(platform, app);
         }

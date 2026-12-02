@@ -312,6 +312,8 @@ impl AndroidPlatform {
         // GPUI tries ".SystemUIFont" → ".ZedMono" → … → "Noto Sans" → "DejaVu Sans" → "Arial".
         // Android ships Roboto and DroidSans in /system/fonts/.  We load them
         // explicitly because cosmic-text's fontdb may not scan Android paths.
+        // This sits on the way to the first frame, so it says what it cost.
+        let fonts_started = std::time::Instant::now();
         {
             let font_paths: &[&str] = &[
                 // Core UI fonts
@@ -410,6 +412,8 @@ impl AndroidPlatform {
                 log::warn!("no compatible emoji font loaded — emoji glyphs may not render");
             }
 
+            let font_count = font_data.len();
+            let loaded_bytes: usize = font_data.iter().map(|data| data.len()).sum();
             if !font_data.is_empty() {
                 if let Err(e) = text_system.add_fonts(font_data) {
                     log::warn!("failed to add system fonts: {e:#}");
@@ -417,6 +421,12 @@ impl AndroidPlatform {
             } else {
                 log::warn!("no system fonts found in /system/fonts/");
             }
+            log::info!(
+                "AndroidPlatform::new: {} system fonts, {:.1} MB, in {} ms",
+                font_count,
+                loaded_bytes as f64 / 1e6,
+                fonts_started.elapsed().as_millis(),
+            );
         }
 
         let displays = if headless {
