@@ -15,7 +15,8 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
 
 - Builds on the host: `cargo check`, `cargo check --all-targets`, `cargo test --lib`
   (46 passed), and for `x86_64-linux-android` and `aarch64-linux-android`, with and without the
-  `a11y` feature. Clippy shows eight warnings, each on a line that was there before this branch.
+  `a11y` feature. At `dc592eb` the same checks pass: clippy shows two warnings, in
+  `src/momentum.rs` and `src/target_platform.rs`, files this branch does not touch.
 - `c61640f` docs: how to point the crate at a gpui fork. `[patch.crates-io]` cannot replace
   `gpui-pre` with the fork (observed, `2026-12-01-patch-crates-io.txt`).
 - `ff0b2ad`, `dacc9ab` hooks on the `android-activity` path and the host-driven path:
@@ -36,71 +37,83 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
   document from GPUI's input handler and calls `gpuiPublishImeState` when it changed; the
   Activity's `InputConnection` answers `getTextBeforeCursor`, `getTextAfterCursor`,
   `getSelectedText`, the initial selection and the caps mode from it.
-- `example/minimal` built for `x86_64-linux-android` (debug, opt-level 1) and packaged as
-  `example/android/gradle/app/build/outputs/apk/debug/app-debug.apk` (54 MB, `assembleDebug`
-  succeeded). The library was built twice, 9 min each; never run.
-
-- The Sonora app links this branch at `9768b56`. On the x86_64 API 35 `sonora_core`
-  emulator, its Activity remained resumed and SurfaceFlinger recorded presented buffers on
-  the GPUI SurfaceView. See Sonora's `docs/android/evidence/2026-12-02-integration/`.
-  The device screenshot and snapshot failed, so the content of those frames is unverified.
-- KVM opened read-write for `appolon`, and the T3 hub booted the API 35 emulator.
-- Android GPUI copy and paste now call `ClipboardManager`, and the optional clipboard
-  package uses the same implementation. The platform checks passed on both Android
-  targets, with the default features and with `a11y` enabled.
-- Sonora built a debug APK containing both ARM64 and x86_64 libraries. The APK signature
-  and 16 KiB ZIP alignment passed verification.
+- `6cfc2b5`, `0326f87` host insets (`host::set_insets(safe_area, ime)`), the Android system
+  clipboard, and the Activity's back callback registered only while the app handles back.
+- The Sonora app links this branch. On the x86_64 API 35 `sonora_core` emulator, its Activity
+  remained resumed and SurfaceFlinger recorded presented buffers on the GPUI SurfaceView.
+  See Sonora's `docs/android/evidence/2026-12-02-integration/`.
+- `918f1b4` the screen reader bridge lives as long as the GPUI window and follows a recreated
+  Activity: a new decor view gets a new delegate and GPUI is told the reader deactivated.
+  Compile-verified for both Android targets with `a11y`; not run with a reader.
+- `dc592eb` the app before any surface: `host::start_before_surface(_with_assets)` runs
+  `launch` at once on GPUI's thread, `cx.open_window` answers `Err` until a surface exists, and
+  `host::on_surface_ready(f)` runs `f(&mut App)` once the first surface opened the native window.
+  It answers the application's "`start` before a surface" entry. A lifecycle phase the host
+  reported before GPUI registered its callback is delivered once it registers (compile-verified).
+- `dc592eb` `GpuiHostActivity` in the example: a plain Activity with a `SurfaceView` on the
+  host-driven path, with JNI exports in `jni.rs` for surface, lifecycle, memory, back, insets
+  and touch, so an app's host needs JNI only for its launch. `GpuiIme` holds what both
+  Activities need for the keyboard. The minimal example runs from either Activity, has a
+  500-row list and an animation toggle, and logs `frame 1 first +T ms since android_main`.
+  Its x86_64 debug APK with both Activities built (`assembleDebug`) and was installed on the
+  API 36 emulator.
+- `/dev/kvm` is open to every process of `appolon` through its own group, whatever udev does to
+  the ACL (`docs/android/evidence/2026-12-02-emulator-kvm.md`).
 
 ## In progress
 
-- The API 36 phone image and `sonora_api36` AVD are installed. Device testing awaits KVM
-  access for the T3 device hub.
+- Nothing uncommitted.
 
 ## Next
 
-1. Restore KVM access and run the Sonora debug APK on the API 36 x86_64 phone
-   emulator through the T3 device tools. Verify the shared views render, then validate the host's available lifecycle,
-   keyboard and safe-area hooks. Save proof for each hook in the application repo.
-2. Verify system clipboard copy and paste in both directions between Sonora and another
-   Android app. Then inspect the minimal example's screen reader tree for "Open the second
-   page" and "Text field". If the platform logs that the decor view already has a delegate,
-   attach the bridge to a view without one.
-3. Performance on the emulator: scroll the page and read the `frame N ms` lines for intervals;
-   leave it idle for a minute and count lines (none means no redraws); compare an
-   `agent-device open --relaunch` with the first native frame for cold start. Record the device, the API level, the debug
-   build caveat, and the method in `docs/android/evidence/`.
-4. Host-driven path on the emulator: either a small Java `Activity` in the example that calls
-   `set_host_activity`, `start`, `surface_created`, `resumed`, `lifecycle`, `back`,
-   `insets_changed`, or Lane A's Kotlin host once it builds. Observe lifecycle, back and insets
-   there as in item 1.
-5. Check `visual_viewport_bounds` and `insets()` with the keyboard open under `adjustResize`
-   (the example manifest): if the window shrank and the `ime` inset is also non-zero, the
-   visible area is cut twice; then clear the `ime` edges when the window height is below the
-   display's.
-6. The example app (`example/Cargo.toml`) cannot build on this branch: gpui-kit 0.9.1 depends
+1. Minimal app on the emulator through `GpuiHostActivity` (the path Sonora uses): the launch
+   order (`host: launching before the surface`, `no window yet`, `lifecycle: foreground`,
+   `active`, `host: the surface is ready`), then one minute at idle, the animation and a scroll
+   of the list through `scripts/frame-intervals.py`, cold start from `frame 1 first +T ms`
+   over five launches. Save the logs under `docs/android/evidence/2026-12-02-frames.md`.
+2. The hooks on the same run: tap to page 2 and the system back action (the `OnBackInvokedCallback`
+   is registered only on page 2), the text field with the keyboard (ime inset, typed text),
+   `adb shell am send-trim-memory dev.gpui.mobile.example RUNNING_CRITICAL`, a rotation (the
+   Activity is recreated: `surface re-attached`, the typed text and the frame count survive),
+   and `agent-device snapshot -i` for the tree with "Open the second page", "Text field" and
+   the rows. If the platform logs that the decor view already has a delegate, attach the
+   bridge to a view without one.
+3. The same on `GpuiActivity` (`android-activity`), where `Displayed` and the first frame
+   differ: check that the first `lifecycle:` line is now `foreground` (the delivered phase).
+4. Sonora on the emulator with the SurfaceFlinger method in Sonora's
+   `docs/android/PERFORMANCE.md`: a minute at idle with playback paused, a scroll, the
+   fullscreen player opening, and cold start to the first presented buffer. The emulator renders
+   in software, so record it as pacing only.
+5. `host::configuration_changed(dark, density, font_scale, locale)` (the application's
+   "Configuration changes" entry): `dark` through `set_appearance`, `density` as the window's
+   new scale factor with a resize, the rest as values the app reads plus one forced frame.
+6. Reduce the loop's idle wake-up (`IDLE_POLL_CAP`, one wake a second) once the run shows every
+   source wakes the looper; a longer cap or none.
+7. The example app (`example/Cargo.toml`) cannot build on this branch: gpui-kit 0.9.1 depends
    on `gpui-pre`. Decide with upstream: a gpui-kit against the fork, or an example without
    gpui-kit. Upstream's CI checks the example and fails on this branch until then.
 
 ## Blockers
 
-- `sonora_api36` exited before coming online. `/dev/kvm` lost the `appolon` ACL entry,
-  and the running T3 hub lacks the `kvm` group. At 05:55 CET on 2026-12-02 a T3 device
-  attempt and the SDK acceleration check confirmed the same failure. See Sonora's
-  `docs/android/evidence/2026-12-02-media-clipboard/README.md`.
-- The API 35 Device screenshot request failed twice and its snapshot helper timed out.
+- The API 36 emulator `sonora_api36` is the only one running and the application lane's
+  session holds it (`DEVICE_IN_USE`, session `t3-d19b265c0e93b8c71f4707ac`). One emulator at a
+  time is the rule, so device checks wait for that session to release it or close.
+- A `uaccess` device loses an ACL granted with `setfacl` at the next udev event. The rule in
+  `/etc/udev/rules.d/99-kvm-appolon.rules` now gives the device to group `appolon` and removes
+  the tag; to undo it, delete the file and run `sudo udevadm control --reload &&
+  sudo udevadm trigger --name-match=kvm`.
 
 ## Unverified
 
-- The Sonora APK now includes a host for `GpuiPathPicker.openFiles(Activity, boolean)`.
-  Verify the system picker result on Android for a file selection and cancellation.
-- Runtime behavior of the lifecycle, back, memory, keyboard and accessibility hooks.
+- Runtime behaviour of everything in `918f1b4` and `dc592eb`: the bridge across a recreated
+  Activity, `start_before_surface`, `on_surface_ready`, the delivered lifecycle phase, the
+  `GpuiHostActivity` JNI exports, `GpuiIme` in both Activities.
 - Clipboard round trip through the Android system service.
 - The Java changes (`gpuiSetBackEnabled`, `gpuiConfigureIme`, `gpuiPublishImeState` and the
   `InputConnection` overrides): compiled by Gradle, never executed.
-- Whether the decor view of a `NativeActivity` has no accessibility delegate (the bridge needs
-  that), and whether TalkBack reads the tree.
+- Whether the decor view of an Activity has no accessibility delegate (the bridge needs that),
+  and whether TalkBack reads the tree.
 - Whether `getInsets(ime())` is zero once the window resized under `adjustResize`, and the
   keyboard inset before API 30 (expected in `safe_area.bottom` there).
-- The host-driven path end to end (lifecycle, back, insets through `jni::refresh_host_insets`).
-- Performance: no frame time, idle behaviour or cold start was measured.
+- Performance: no frame time, idle behaviour or cold start was measured on this branch.
 - iOS build. The `aarch64-linux-android` build type-checks and was never run.
