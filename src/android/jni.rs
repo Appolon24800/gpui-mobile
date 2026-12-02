@@ -98,6 +98,23 @@ static PENDING_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8:
 /// The Activity ran out of memory headroom.
 static MEMORY_WARNING_PENDING: AtomicBool = AtomicBool::new(false);
 
+/// A nonblocking drain may have queued work after its handler already ran
+/// this iteration. Process it before waiting on the looper again.
+fn has_deferred_lifecycle_work() -> bool {
+    PENDING_PHASE.load(Ordering::Relaxed) != 0
+        || [
+            &TERM_WINDOW_PENDING,
+            &INIT_WINDOW_PENDING,
+            &WINDOW_RESIZED_PENDING,
+            &CONFIG_CHANGED_PENDING,
+            &PAUSE_PENDING,
+            &RESUME_PENDING,
+            &MEMORY_WARNING_PENDING,
+        ]
+        .iter()
+        .any(|pending| pending.load(Ordering::Relaxed))
+}
+
 const PHASE_ACTIVE: u8 = 1;
 const PHASE_INACTIVE: u8 = 2;
 const PHASE_BACKGROUND: u8 = 3;
@@ -114,6 +131,16 @@ fn pending_phase(code: u8) -> Option<gpui::AppLifecyclePhase> {
         PHASE_FOREGROUND => Some(AppLifecyclePhase::Foreground),
         PHASE_DISCONNECTED => Some(AppLifecyclePhase::Disconnected),
         _ => None,
+    }
+}
+
+/// Delivers the latest phase before the platform closes the app on Destroy.
+fn deliver_pending_phase(platform: &AndroidPlatform) {
+    if let Some(phase) = pending_phase(PENDING_PHASE.swap(0, Ordering::Relaxed)) {
+        platform.set_lifecycle_phase(phase);
+        if phase == gpui::AppLifecyclePhase::Disconnected {
+            platform.quit();
+        }
     }
 }
 
@@ -708,20 +735,19 @@ pub fn run_event_loop(app: &AndroidApp) {
         // `frame_source` posted for a wanted frame. A timeout only shortens
         // the wait for a delayed dispatcher task `platform.tick()` has to
         // release, or for the clock fallback without a choreographer.
-        let timeout = super::frame_source::poll_timeout(
-            PLATFORM
-                .get()
-                .and_then(|platform| platform.next_delayed_due()),
-            INIT_WINDOW_DONE.load(Ordering::Relaxed) && app_is_active,
-        );
-        app.poll_events(timeout, |event| match event {
-            PollEvent::Main(main_event) => {
-                handle_main_event(app, main_event);
-            }
-            PollEvent::Wake => {}
-            PollEvent::Timeout => {}
-            _ => {}
-        });
+        if !has_deferred_lifecycle_work() {
+            let timeout = super::frame_source::poll_timeout(
+                PLATFORM
+                    .get()
+                    .and_then(|platform| platform.next_delayed_due()),
+                INIT_WINDOW_DONE.load(Ordering::Relaxed) && app_is_active,
+            );
+            app.poll_events(timeout, |event| {
+                if let PollEvent::Main(main_event) = event {
+                    handle_main_event(app, main_event);
+                }
+            });
+        }
 
         // ── Main-thread tasks ──
         //
@@ -876,9 +902,7 @@ pub fn run_event_loop(app: &AndroidApp) {
 
         // 7. Lifecycle phase and memory pressure, after the window state above
         if let Some(platform) = PLATFORM.get() {
-            if let Some(phase) = pending_phase(PENDING_PHASE.swap(0, Ordering::Relaxed)) {
-                platform.set_lifecycle_phase(phase);
-            }
+            deliver_pending_phase(platform);
             if MEMORY_WARNING_PENDING.swap(false, Ordering::Relaxed) {
                 platform.memory_warning();
             }
@@ -944,12 +968,6 @@ pub fn run_event_loop(app: &AndroidApp) {
                     if let Some(win) = platform.primary_window() {
                         win.request_frame();
                     }
-
-                    // Drain lifecycle events that arrived during rendering
-                    // (e.g. rotation triggers TerminateWindow while we were
-                    // in get_current_texture / present).
-                    drain_events(app);
-                    process_input_events(app);
                 }
             }
         }
@@ -1227,11 +1245,6 @@ fn handle_main_event(_app: &AndroidApp, event: MainEvent<'_>) {
         MainEvent::Destroy => {
             log::info!("MainEvent::Destroy");
             PENDING_PHASE.store(PHASE_DISCONNECTED, Ordering::Relaxed);
-            // The deferred section hands the phase to the app before the loop
-            // notices the quit on its next iteration.
-            if let Some(platform) = PLATFORM.get() {
-                platform.quit();
-            }
         }
 
         MainEvent::InsetsChanged { .. } => {
@@ -1288,6 +1301,9 @@ pub fn poll_events(timeout_ms: i32) -> bool {
         _ => {}
     });
 
+    if let Some(platform) = PLATFORM.get() {
+        deliver_pending_phase(platform);
+    }
     process_input_events(app);
 
     // Drive the GPUI rendering pipeline (same as run_event_loop).
