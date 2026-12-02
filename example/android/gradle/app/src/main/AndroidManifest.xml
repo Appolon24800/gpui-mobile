@@ -139,7 +139,12 @@
             android:theme="@style/GpuiTheme"
             android:windowSoftInputMode="adjustResize"
             android:enableOnBackInvokedCallback="true"
-        />
+        >
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="${nativeLibraryName}"
+            />
+        </activity>
         <activity
             android:name="dev.gpui.mobile.GpuiPathPicker"
             android:exported="false"
