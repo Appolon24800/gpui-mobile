@@ -47,7 +47,7 @@ use std::{
     cell::RefCell,
     ptr,
     sync::{
-        atomic::{AtomicBool, AtomicPtr, Ordering},
+        atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
         mpsc, OnceLock,
     },
     time::{Duration, Instant},
@@ -71,18 +71,11 @@ static MAIN_LOOPER: AtomicPtr<ndk_sys::ALooper> = AtomicPtr::new(ptr::null_mut()
 /// The vsync thread's `ALooper`; null while it has no choreographer.
 static VSYNC_LOOPER: AtomicPtr<ndk_sys::ALooper> = AtomicPtr::new(ptr::null_mut());
 
-/// What the vsync thread found once it started: `None` without a
-/// choreographer, otherwise the display's refresh interval, when the system
-/// reports one.
-static VSYNC_THREAD: OnceLock<Option<Vsync>> = OnceLock::new();
+/// Whether the vsync thread started with a choreographer.
+static VSYNC_THREAD: OnceLock<bool> = OnceLock::new();
 
-/// The vsync source the process uses.
-#[derive(Clone, Copy)]
-struct Vsync {
-    /// The display's refresh interval; `None` when the system reports none,
-    /// so the pacer assumes [`DEFAULT_REFRESH_INTERVAL`].
-    interval: Option<Duration>,
-}
+/// The last display refresh interval reported by the choreographer.
+static REFRESH_INTERVAL_NS: AtomicU64 = AtomicU64::new(DEFAULT_REFRESH_INTERVAL.as_nanos() as u64);
 
 /// The loop asked the vsync thread to post a frame callback.
 static POST_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -108,14 +101,14 @@ pub(crate) fn install() {
             return;
         }
         let pacer = match vsync {
-            Some(vsync) => FramePacer::with_vsync(
+            true => FramePacer::with_vsync(
                 Box::new(|| {
                     POST_REQUESTED.store(true, Ordering::Release);
                     wake_looper(&VSYNC_LOOPER);
                 }),
-                vsync.interval.unwrap_or(DEFAULT_REFRESH_INTERVAL),
+                DEFAULT_REFRESH_INTERVAL,
             ),
-            None => {
+            false => {
                 log::warn!("frame_source: no AChoreographer available; pacing by clock");
                 FramePacer::with_clock(DEFAULT_REFRESH_INTERVAL)
             }
@@ -124,23 +117,22 @@ pub(crate) fn install() {
     });
 }
 
-/// Starts the vsync thread and waits until it reports what it found: a
-/// choreographer with the display's refresh interval, or neither.
-fn spawn_vsync_thread() -> Option<Vsync> {
+/// Starts the vsync thread and waits until it has checked for a choreographer.
+fn spawn_vsync_thread() -> bool {
     let (ready_tx, ready_rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("gpui-vsync".into())
         .spawn(move || vsync_thread(ready_tx));
     match spawned {
-        Ok(_) => ready_rx.recv().ok().flatten(),
+        Ok(_) => ready_rx.recv().unwrap_or(false),
         Err(err) => {
             log::warn!("frame_source: could not spawn the vsync thread: {err}");
-            None
+            false
         }
     }
 }
 
-fn vsync_thread(ready: mpsc::Sender<Option<Vsync>>) {
+fn vsync_thread(ready: mpsc::Sender<bool>) {
     // SAFETY: called once on this fresh thread; `AChoreographer_getInstance`
     // needs the looper to exist first and returns null otherwise.
     let (looper, choreographer) = unsafe {
@@ -153,20 +145,14 @@ fn vsync_thread(ready: mpsc::Sender<Option<Vsync>>) {
         (looper, choreographer)
     };
     if choreographer.is_null() {
-        let _ = ready.send(None);
+        let _ = ready.send(false);
         return;
     }
     VSYNC_LOOPER.store(looper, Ordering::Release);
-    // SAFETY: the choreographer belongs to this thread, which outlives every pacer.
-    let interval = unsafe { display_refresh_interval(choreographer) };
-    log::info!(
-        "frame_source: AChoreographer paces frames, refresh interval {}",
-        interval.map_or_else(
-            || "unreported".to_string(),
-            |interval| format!("{interval:?}")
-        ),
-    );
-    let _ = ready.send(Some(Vsync { interval }));
+    // SAFETY: the choreographer belongs to this thread and lives as long as it.
+    unsafe { register_refresh_rate_callback(choreographer) };
+    log::info!("frame_source: AChoreographer paces frames");
+    let _ = ready.send(true);
 
     loop {
         if POST_REQUESTED.swap(false, Ordering::AcqRel) {
@@ -187,40 +173,38 @@ fn vsync_thread(ready: mpsc::Sender<Option<Vsync>>) {
     }
 }
 
-/// The refresh interval the choreographer paces: from
-/// `AChoreographer_getFrameInterval` (API 33) or `AChoreographer_getRefreshRate`
-/// (API 29). Both are resolved with `dlsym` through [`super::window`]: linking
-/// them directly would keep the shared library from loading on older systems,
-/// before any of our code runs. `None` when neither exists or reports a usable
-/// value.
+/// Subscribes to the initial display refresh rate and any subsequent changes.
+/// API 30 added this function, so resolve it at runtime for older devices.
 ///
 /// # Safety
 ///
 /// `choreographer` must be a live `AChoreographer`.
-unsafe fn display_refresh_interval(
-    choreographer: *mut ndk_sys::AChoreographer,
-) -> Option<Duration> {
-    type GetFrameInterval = unsafe extern "C" fn(*mut ndk_sys::AChoreographer) -> i64;
-    type GetRefreshRate = unsafe extern "C" fn(*mut ndk_sys::AChoreographer) -> f32;
-    let load = super::window::load_libandroid_symbol;
-    // SAFETY: both symbols take the choreographer this thread owns, as the
-    // function requires, and each has the type it is read as.
+unsafe fn register_refresh_rate_callback(choreographer: *mut ndk_sys::AChoreographer) {
+    type Register = unsafe extern "C" fn(
+        *mut ndk_sys::AChoreographer,
+        ndk_sys::AChoreographer_refreshRateCallback,
+        *mut std::ffi::c_void,
+    );
+    // SAFETY: the symbol has the NDK signature. The callback uses no data
+    // pointer and remains registered for the process lifetime.
     unsafe {
-        let symbol = load(b"AChoreographer_getFrameInterval\0");
+        let symbol =
+            super::window::load_libandroid_symbol(b"AChoreographer_registerRefreshRateCallback\0");
         if !symbol.is_null() {
-            let get_frame_interval: GetFrameInterval = std::mem::transmute(symbol);
-            let nanos = get_frame_interval(choreographer);
-            if nanos > 0 {
-                return Some(Duration::from_nanos(nanos as u64));
-            }
+            let register: Register = std::mem::transmute(symbol);
+            register(
+                choreographer,
+                Some(on_refresh_rate_changed),
+                ptr::null_mut(),
+            );
         }
-        let symbol = load(b"AChoreographer_getRefreshRate\0");
-        if symbol.is_null() {
-            return None;
-        }
-        let get_refresh_rate: GetRefreshRate = std::mem::transmute(symbol);
-        let hertz = get_refresh_rate(choreographer);
-        (hertz.is_finite() && hertz > 0.0).then(|| Duration::from_secs_f64(1.0 / f64::from(hertz)))
+    }
+}
+
+unsafe extern "C" fn on_refresh_rate_changed(nanos: i64, _data: *mut std::ffi::c_void) {
+    if nanos > 0 {
+        REFRESH_INTERVAL_NS.store(nanos as u64, Ordering::Relaxed);
+        log::info!("frame_source: display refresh interval is {nanos} ns");
     }
 }
 
@@ -246,6 +230,9 @@ fn with_pacer<R>(f: impl FnOnce(&FramePacer) -> R) -> Option<R> {
     PACER.with(|slot| {
         let slot = slot.borrow();
         let pacer = slot.as_ref()?;
+        pacer.set_interval(Duration::from_nanos(
+            REFRESH_INTERVAL_NS.load(Ordering::Relaxed),
+        ));
         if FRAME_DUE.swap(false, Ordering::AcqRel) {
             pacer.on_vsync();
         }
