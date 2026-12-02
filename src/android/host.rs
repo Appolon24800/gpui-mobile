@@ -48,14 +48,13 @@
 //!   for (see [`super::frame_source`]).
 //! - `Java UI thread` — calls the functions below. They only touch the command queue
 //!   and a few atomics, never GPUI state.
-//! - [`surface_destroyed`] **blocks** until the render thread has stopped using the
-//!   surface. That wait is mandatory: destroying a `Surface` while a thread sits inside
-//!   `ANativeWindow_lock` is a use-after-free.
+//! - [`surface_destroyed`] waits for the render thread to stop using the surface, and
+//!   logs an error if it takes longer than two seconds.
 
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering},
-        Arc, Mutex, OnceLock,
+        atomic::{AtomicPtr, AtomicU32, Ordering},
+        mpsc, Arc, Mutex, OnceLock,
     },
     time::Duration,
 };
@@ -80,11 +79,7 @@ static REPORTED_INSETS: Mutex<Option<(Edges, Edges)>> = Mutex::new(None);
 /// Set once the render thread is running; guards against a second spawn.
 static STARTED: OnceLock<()> = OnceLock::new();
 
-/// Cleared by the render thread once it has released the outgoing surface.
-static SURFACE_RELEASED: AtomicBool = AtomicBool::new(true);
-
-/// Scale factor of the current surface (`f32` bits), for the platform-view hit test
-/// in [`motion_event`], which runs on the Java UI thread and must not touch the window.
+/// Display density (`f32` bits) for platform-view hit tests on the Java UI thread.
 static SCALE_BITS: AtomicU32 = AtomicU32::new(0);
 
 /// The `ANativeWindow` the renderer is currently attached to.
@@ -104,7 +99,7 @@ enum Command {
         window: NativeWindow,
         scale: f32,
     },
-    SurfaceDestroyed,
+    SurfaceDestroyed(mpsc::Sender<()>),
     Resumed,
     Paused,
     /// A phase the host reports beyond resume and pause: `onStart`, `onStop`,
@@ -141,16 +136,11 @@ pub struct Pointer {
     pub y: f32,
 }
 
-type Launch = Box<dyn FnOnce(&mut App) + Send>;
-/// Applied to the `Application` before `run_embedded`, so a host can register things
-/// that must exist before the first frame — an asset source, most importantly.
-type Configure = Box<dyn FnOnce(Application) -> Application + Send>;
+/// Configures and launches the application on the render thread.
+type Launch = Box<dyn FnOnce(Application) -> ApplicationHandle + Send>;
 
 /// Queued by [`on_surface_ready`], run once by the render thread with `&mut App`.
 type SurfaceReady = Box<dyn FnOnce(&mut App) + Send>;
-
-/// Set by [`start_with_assets`], consumed when the app is built.
-static CONFIGURE: Mutex<Option<Configure>> = Mutex::new(None);
 
 /// Set by [`on_surface_ready`], run once the first surface opened the window.
 static SURFACE_READY: Mutex<Option<SurfaceReady>> = Mutex::new(None);
@@ -209,8 +199,10 @@ where
     A: gpui::AssetSource,
     F: FnOnce(&mut App) + Send + 'static,
 {
-    with_assets(assets);
-    start(launch);
+    start_inner(
+        move |app| app.with_assets(assets).run_embedded(launch),
+        false,
+    );
 }
 
 /// Like [`start_with_assets`], for a process whose application must exist before any
@@ -225,8 +217,10 @@ where
     A: gpui::AssetSource,
     F: FnOnce(&mut App) + Send + 'static,
 {
-    with_assets(assets);
-    start_inner(launch, true);
+    start_inner(
+        move |app| app.with_assets(assets).run_embedded(launch),
+        true,
+    );
 }
 
 /// Like [`start`], but `launch` runs at once, before any surface: see
@@ -235,13 +229,7 @@ pub fn start_before_surface<F>(launch: F)
 where
     F: FnOnce(&mut App) + Send + 'static,
 {
-    start_inner(launch, true);
-}
-
-fn with_assets<A: gpui::AssetSource>(assets: A) {
-    *CONFIGURE.lock().expect("poisoned") = Some(Box::new(move |application: Application| {
-        application.with_assets(assets)
-    }));
+    start_inner(move |app| app.run_embedded(launch), true);
 }
 
 /// Start the render thread. Idempotent — later calls are no-ops, which is what makes
@@ -254,18 +242,17 @@ pub fn start<F>(launch: F)
 where
     F: FnOnce(&mut App) + Send + 'static,
 {
-    start_inner(launch, false);
+    start_inner(move |app| app.run_embedded(launch), false);
 }
 
-fn start_inner<F>(launch: F, before_surface: bool)
-where
-    F: FnOnce(&mut App) + Send + 'static,
-{
-    let mut launch: Option<Launch> = Some(Box::new(launch));
+fn start_inner(
+    launch: impl FnOnce(Application) -> ApplicationHandle + Send + 'static,
+    before_surface: bool,
+) {
     STARTED.get_or_init(move || {
         std::thread::Builder::new()
             .name("gpui-main".into())
-            .spawn(move || render_thread(launch.take().expect("launch closure"), before_surface))
+            .spawn(move || render_thread(Box::new(launch), before_surface))
             .expect("spawn gpui-main");
     });
 }
@@ -276,12 +263,9 @@ fn launch_app(platform: &Arc<AndroidPlatform>, app: &mut HostApp) {
         // Without an `AndroidApp` to drive, `AndroidPlatform::run` invokes the
         // callback immediately and returns — the shape `run_embedded` expects.
         // The handle is what keeps the `App` alive afterwards.
-        let mut application =
+        let application =
             Application::with_platform(SharedPlatform::new(Arc::clone(platform)).into_rc());
-        if let Some(configure) = CONFIGURE.lock().expect("poisoned").take() {
-            application = configure(application);
-        }
-        app.handle = Some(application.run_embedded(launch));
+        app.handle = Some(launch(application));
     }
 }
 
@@ -320,13 +304,13 @@ fn render_thread(launch: Launch, before_surface: bool) {
                 Command::SurfaceCreated { window, scale } => {
                     on_surface_created(&platform, window, scale, &mut app);
                 }
-                Command::SurfaceDestroyed => {
+                Command::SurfaceDestroyed(released) => {
                     if let Some(win) = platform.primary_window() {
                         // Keeps the renderer (and its atlas) alive; only the surface goes.
                         win.term_window();
                     }
                     CURRENT_SURFACE.store(std::ptr::null_mut(), Ordering::SeqCst);
-                    SURFACE_RELEASED.store(true, Ordering::SeqCst);
+                    let _ = released.send(());
                 }
                 Command::Resumed => {
                     platform.did_become_active();
@@ -437,8 +421,6 @@ fn on_surface_created(
     scale: f32,
     app: &mut HostApp,
 ) {
-    SURFACE_RELEASED.store(false, Ordering::SeqCst);
-
     let incoming = window.ptr().as_ptr();
     let started = std::time::Instant::now();
     if CURRENT_SURFACE.load(Ordering::SeqCst) == incoming {
@@ -446,6 +428,7 @@ fn on_surface_created(
         // have changed, but the Vulkan surface must not be rebuilt.
         if let Some(existing) = platform.primary_window() {
             existing.handle_resize();
+            existing.set_scale_factor(scale);
             refresh_insets(&existing);
         }
         return;
@@ -458,6 +441,7 @@ fn on_surface_created(
         match existing.init_window(window, gpu) {
             Ok(()) => {
                 CURRENT_SURFACE.store(incoming, Ordering::SeqCst);
+                existing.set_scale_factor(scale);
                 log::info!(
                     "gpui-main: surface re-attached to existing window in {} ms",
                     started.elapsed().as_millis()
@@ -465,11 +449,10 @@ fn on_surface_created(
                 // The Java `InputProxy` died with the old Activity while GPUI still
                 // considers the same field focused; ask the new Activity for the IME.
                 super::jni::restore_keyboard();
+                refresh_insets(&existing);
             }
             Err(err) => log::error!("gpui-main: init_window failed: {err:#}"),
         }
-        existing.set_active(true);
-        refresh_insets(&existing);
         return;
     }
 
@@ -496,25 +479,20 @@ pub fn surface_created(window: NativeWindow, scale: f32) {
     post(Command::SurfaceCreated { window, scale });
 }
 
-/// Take the surface back and **block until the render thread has let go of it**.
+/// Take the surface back and wait up to two seconds for the render thread to release it.
 ///
 /// Call this from `SurfaceHolder.Callback.surfaceDestroyed` before returning to the
 /// framework, otherwise the `Surface` is torn down underneath a thread that may be
 /// inside `ANativeWindow_lock`.
 pub fn surface_destroyed() {
-    post(Command::SurfaceDestroyed);
-
-    // Bounded wait: a stuck render thread must not turn into an ANR. 2 s is far below
-    // the 5 s input-dispatch timeout while being far above a worst-case frame.
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while !SURFACE_RELEASED.load(Ordering::SeqCst) {
-        if std::time::Instant::now() >= deadline {
-            log::error!(
-                "gpui-main: timed out waiting for the render thread to release the surface"
-            );
-            return;
-        }
-        std::thread::sleep(Duration::from_micros(200));
+    // The acknowledgement belongs to this command. A surface-create command
+    // can still be queued when Android calls surfaceDestroyed.
+    let (released, wait) = mpsc::channel();
+    post(Command::SurfaceDestroyed(released));
+    if let Err(error) = wait.recv_timeout(Duration::from_secs(2)) {
+        log::error!(
+            "gpui-main: cannot confirm that the render thread released the surface: {error}"
+        );
     }
 }
 
@@ -566,6 +544,12 @@ pub struct Configuration {
 
 /// Reports a configuration change; see [`Configuration`]. Call on the Java UI thread.
 pub fn configuration_changed(change: Configuration) {
+    if let Some(density) = change
+        .density
+        .filter(|density| density.is_finite() && *density > 0.0)
+    {
+        SCALE_BITS.store(density.to_bits(), Ordering::Relaxed);
+    }
     post(Command::Configuration(change));
 }
 

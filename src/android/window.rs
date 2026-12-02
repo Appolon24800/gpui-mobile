@@ -654,8 +654,7 @@ impl AndroidWindow {
     /// Called when `APP_CMD_TERM_WINDOW` fires and the surface is about to be
     /// destroyed.
     ///
-    /// Drops the renderer (and therefore the wgpu surface) but keeps the window
-    /// struct alive so callbacks are preserved.
+    /// Releases the wgpu surface and native window, keeping the renderer and callbacks.
     pub fn term_window(&self) {
         let mut state = self.state.lock();
 
@@ -669,6 +668,7 @@ impl AndroidWindow {
 
         // Release our reference on the native window.
         state.native_window = None;
+        state.surface_window_addr = 0;
 
         state.is_active = false;
         self.active
