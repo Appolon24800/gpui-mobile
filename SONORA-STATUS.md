@@ -1,6 +1,6 @@
 # Sonora integration status
 
-Updated 2026-12-02 on the Ubuntu VM.
+Updated 2026-12-02 11:26 CET on the Ubuntu VM.
 See `/home/appolon/android-port/SONORA-MOBILE.md`. Evidence is under `docs/android/evidence/`.
 
 Branch `sonora/android`, pushed to `origin`.
@@ -42,6 +42,9 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
 - The Sonora app links this branch. On the x86_64 API 35 `sonora_core` emulator, its Activity
   remained resumed and SurfaceFlinger recorded presented buffers on the GPUI SurfaceView.
   See Sonora's `docs/android/evidence/2026-12-02-integration/`.
+- On API 35, Sonora at `da0b8fdc` with gpui-mobile `7960682` handled single-tap playback,
+  long-press row menus and flings through GPUI's portable recognizer. Sonora's
+  `docs/android/evidence/2026-12-02-touch-tables/` records the device checks.
 - `918f1b4` the screen reader bridge lives as long as the GPUI window and follows a recreated
   Activity: a new decor view gets a new delegate and GPUI is told the reader deactivated.
   Compile-verified for both Android targets with `a11y`; not run with a reader.
@@ -72,7 +75,8 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
 
 ## In progress
 
-- Nothing uncommitted.
+- The frame pacing and first-frame instrumentation commits `e73876d` and `d48bd0d` are
+  local. The Android touch checks used Sonora's older platform pin.
 
 ## Next
 
@@ -120,8 +124,8 @@ from the brief, `RUSTFLAGS="" RUSTC_WRAPPER=`, behind the link lock. Commands an
   (`InstanceFlags::from_env_or_default()`, then `WGPU_DEBUG=0` on Android); `--config
   profile.dev.package.wgpu-types.debug-assertions=false` rebuilds the whole graph and was not
   tried further.
-- The application lane's session holds the one emulator, now `sonora_core` (API 35), for the
-  Sonora device checks (`DEVICE_IN_USE`); it releases it when its session ends.
+- The application lane released `sonora_core` after verification at 11:26 CET. The AVD is
+  still booted and the T3 Device list showed no open device panel for the application thread.
 - A `uaccess` device loses an ACL granted with `setfacl` at the next udev event. The rule in
   `/etc/udev/rules.d/99-kvm-appolon.rules` now gives the device to group `appolon` and removes
   the tag; to undo it, delete the file and run `sudo udevadm control --reload &&
