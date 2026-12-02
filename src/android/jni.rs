@@ -1079,7 +1079,7 @@ fn query_ime_insets() -> Option<(i32, i32, i32, i32)> {
             })?;
         macro_rules! edge {
             ($name:literal) => {
-                env.call_method(&ime, jni::jni_str!($name), jni::jni_sig!("()I"), &[])
+                env.get_field(&ime, jni::jni_str!($name), jni::jni_sig!("I"))
                     .and_then(|v| v.i())
                     .map_err(|e| {
                         env.exception_clear();
@@ -1651,8 +1651,8 @@ pub(crate) fn configure_ime(configuration: &gpui::TextInputConfiguration) {
 /// shows the keyboard.
 pub(crate) fn publish_ime_state(
     text: &str,
-    selection: std::ops::Range<usize>,
-    composing: (usize, usize),
+    selection: &std::ops::Range<usize>,
+    composing: Option<&std::ops::Range<usize>>,
 ) {
     let result = with_env(|env| {
         let activity = activity(env)?;
@@ -1665,8 +1665,8 @@ pub(crate) fn publish_ime_state(
                 JValue::Object(&text),
                 JValue::Int(selection.start as i32),
                 JValue::Int(selection.end as i32),
-                JValue::Int(composing.0 as i32),
-                JValue::Int(composing.1 as i32),
+                JValue::Int(composing.map_or(-1, |range| range.start as i32)),
+                JValue::Int(composing.map_or(-1, |range| range.end as i32)),
             ],
         )
         .map_err(|error| error.to_string())?;

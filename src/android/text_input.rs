@@ -27,6 +27,7 @@ pub(super) fn new_session() -> u64 {
     let session = SESSION.fetch_add(1, Ordering::AcqRel) + 1;
     EVENTS.lock().clear();
     COMPOSING.store(false, Ordering::Release);
+    *PUBLISHED.lock() = None;
     session
 }
 
@@ -46,11 +47,15 @@ pub(super) fn drain(
         if event.session != SESSION.load(Ordering::Acquire) {
             continue;
         }
-        if event.kind == 4 {
+        if matches!(event.kind, 4 | 6) {
             finish_composition(slot);
             input(PlatformInput::KeyDown(KeyDownEvent {
                 keystroke: Keystroke {
-                    key: "escape".into(),
+                    key: match event.kind {
+                        4 => "escape",
+                        _ => "enter",
+                    }
+                    .into(),
                     key_char: None,
                     modifiers: Modifiers::default(),
                 },
@@ -95,6 +100,8 @@ pub(super) fn drain(
                     }
                 }
             }
+            5 => handler
+                .set_selected_text_range(event.start.min(event.end)..event.start.max(event.end)),
             _ => {}
         }
         let mut current = slot.borrow_mut();
@@ -104,8 +111,16 @@ pub(super) fn drain(
     }
 }
 
-/// The document as last handed to the Activity, as a comparable key.
-static PUBLISHED: Mutex<Option<String>> = Mutex::new(None);
+/// The document last handed to the Activity.
+static PUBLISHED: Mutex<Option<Document>> = Mutex::new(None);
+
+/// A focused document and its UTF-16 offsets.
+#[derive(PartialEq, Eq)]
+struct Document {
+    text: String,
+    selection: std::ops::Range<usize>,
+    composing: Option<std::ops::Range<usize>>,
+}
 
 /// Hands the keyboard the focused document: its text, selection and composing
 /// region, read from GPUI's input handler. Called after every frame's IME
@@ -123,27 +138,29 @@ pub(super) fn publish(slot: &Rc<RefCell<Option<PlatformInputHandler>>>) {
         let mut adjusted = None;
         let text = handler.text_for_range(0..usize::MAX, &mut adjusted)?;
         let composing = handler.marked_text_range();
-        Some((text, selection.range, composing))
+        Some(Document {
+            text,
+            selection: selection.range,
+            composing,
+        })
     })();
     let mut current = slot.borrow_mut();
     if current.is_none() {
         *current = Some(handler);
     }
-    let Some((text, selection, composing)) = snapshot else {
+    let Some(document) = snapshot else {
         return;
     };
-    let composing = composing.unwrap_or(0..0);
-    let key = format!(
-        "{text}\0{}..{}\0{}..{}",
-        selection.start, selection.end, composing.start, composing.end
-    );
     let mut published = PUBLISHED.lock();
-    if published.as_ref() == Some(&key) {
+    if published.as_ref() == Some(&document) {
         return;
     }
-    *published = Some(key);
-    drop(published);
-    super::jni::publish_ime_state(&text, selection, (composing.start, composing.end));
+    super::jni::publish_ime_state(
+        &document.text,
+        &document.selection,
+        document.composing.as_ref(),
+    );
+    *published = Some(document);
 }
 
 pub(super) fn finish_composition(slot: &Rc<RefCell<Option<PlatformInputHandler>>>) {

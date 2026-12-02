@@ -68,6 +68,11 @@ static LOOPER: Mutex<Option<LooperPtr>> = Mutex::new(None);
 /// Commands posted from the Java UI thread, drained on the render thread.
 static COMMANDS: Mutex<Vec<Command>> = Mutex::new(Vec::new());
 
+type Edges = (i32, i32, i32, i32);
+
+/// Insets supplied by hosts that observe keyboard animation on the UI thread.
+static REPORTED_INSETS: Mutex<Option<(Edges, Edges)>> = Mutex::new(None);
+
 /// Set once the render thread is running; guards against a second spawn.
 static STARTED: OnceLock<()> = OnceLock::new();
 
@@ -242,7 +247,7 @@ fn render_thread(launch: Launch) {
                     if let Some(win) = platform.primary_window() {
                         win.set_active(true);
                         // The root insets may only be known once the window has focus.
-                        super::jni::refresh_host_insets(&win);
+                        refresh_insets(&win);
                     }
                 }
                 Command::Paused => {
@@ -254,16 +259,15 @@ fn render_thread(launch: Launch) {
                 }
                 Command::Lifecycle(phase) => platform.set_lifecycle_phase(phase),
                 Command::TrimMemory(level) => {
-                    // `TRIM_MEMORY_RUNNING_LOW` and every later level mean the
-                    // device is short of memory while the app still runs.
-                    if level >= 10 {
+                    // `TRIM_MEMORY_UI_HIDDEN` (20) reports visibility, not pressure.
+                    if level >= 10 && level != 20 {
                         platform.memory_warning();
                     }
                 }
                 Command::Back => super::back::press(&platform),
                 Command::InsetsChanged => {
                     if let Some(win) = platform.primary_window() {
-                        super::jni::refresh_host_insets(&win);
+                        refresh_insets(&win);
                     }
                 }
                 Command::Touch(point) => match platform.primary_window() {
@@ -323,6 +327,7 @@ fn on_surface_created(
         // have changed, but the Vulkan surface must not be rebuilt.
         if let Some(existing) = platform.primary_window() {
             existing.handle_resize();
+            refresh_insets(&existing);
         }
         return;
     }
@@ -342,7 +347,7 @@ fn on_surface_created(
             Err(err) => log::error!("gpui-main: init_window failed: {err:#}"),
         }
         existing.set_active(true);
-        super::jni::refresh_host_insets(&existing);
+        refresh_insets(&existing);
         return;
     }
 
@@ -352,7 +357,7 @@ fn on_surface_created(
             CURRENT_SURFACE.store(incoming, Ordering::SeqCst);
             win.set_active(true);
             log::info!("gpui-main: first window opened");
-            super::jni::refresh_host_insets(&win);
+            refresh_insets(&win);
             if let Some(launch) = app.launch.take() {
                 // Without an `AndroidApp` to drive, `AndroidPlatform::run` invokes the
                 // callback immediately and returns — the shape `run_embedded` expects.
@@ -427,6 +432,30 @@ pub fn insets_changed() {
     post(Command::InsetsChanged);
 }
 
+/// Reports system bars and keyboard edges separately, in physical pixels as
+/// `(left, top, right, bottom)`. Call on the Java UI thread. The most recent
+/// report also applies when the host creates or replaces its surface.
+pub fn set_insets(safe_area: Edges, ime: Edges) {
+    let mut insets = REPORTED_INSETS.lock().expect("poisoned");
+    if *insets == Some((safe_area, ime)) {
+        return;
+    }
+    *insets = Some((safe_area, ime));
+    drop(insets);
+    insets_changed();
+}
+
+fn refresh_insets(window: &super::window::AndroidWindow) {
+    let insets = *REPORTED_INSETS.lock().expect("poisoned");
+    if let Some((safe_area, ime)) = insets {
+        let size = window.physical_size();
+        window.update_safe_area((0, 0, size.width.0, size.height.0), Some(safe_area));
+        window.update_ime_insets(Some(ime));
+    } else {
+        super::jni::refresh_host_insets(window);
+    }
+}
+
 /// Deliver a whole `MotionEvent`.
 ///
 /// `action` is `getActionMasked()`, `action_index` is `getActionIndex()`, and
@@ -494,7 +523,7 @@ pub fn key(key_code: i32, action: i32, meta_state: i32) {
 /// here. Safe to call from the Java UI thread — the event is queued, not applied.
 ///
 /// `kind` matches the Java side: `0` composing, `1` commit, `2` delete-surrounding,
-/// `3` delete-in-code-points, `4` done/dismiss.
+/// `3` delete-in-code-points, `4` dismiss, `5` set selection, `6` submit.
 pub fn ime_event(session: u64, kind: i32, text: String, start: usize, end: usize) {
     super::text_input::enqueue(super::text_input::ImeEvent {
         session,

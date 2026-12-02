@@ -1549,8 +1549,8 @@ impl PlatformWindow for AndroidPlatformWindow {
         let mut callback = callback;
         let callback: Box<dyn FnMut(RequestFrameOptions)> = Box::new(move |options| {
             super::text_input::drain(&input_handler, &mut **input_callback.lock());
-            super::text_input::publish(&input_handler);
             callback(options);
+            super::text_input::publish(&input_handler);
         });
         // PlatformWindow gives us Box<dyn FnMut(...)> (not Send).
         // AndroidWindow::on_request_frame requires Send.  On Android the
