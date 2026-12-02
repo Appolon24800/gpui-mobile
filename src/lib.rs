@@ -347,6 +347,42 @@ pub fn set_keyboard_height(height: f32) {
     }
 }
 
+// ── Font scale and locale ─────────────────────────────────────────────────────
+
+use std::sync::Mutex;
+
+/// The user's font scale as the host last reported it (`1.0` in `f32` bits when it
+/// did not). Read with `font_scale()`.
+pub static FONT_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+static LOCALE: Mutex<Option<String>> = Mutex::new(None);
+
+/// The user's font scale, `1.0` unless the host reported one through
+/// `android::host::configuration_changed`. GPUI sizes text in rem: scale the theme's
+/// font size by it.
+pub fn font_scale() -> f32 {
+    f32::from_bits(FONT_SCALE_BITS.load(Ordering::Relaxed))
+}
+
+/// The locale as a language tag (`en-US`), `None` unless the host reported one.
+pub fn locale() -> Option<String> {
+    LOCALE.lock().expect("poisoned").clone()
+}
+
+/// Stores the font scale the host reported (called by the host-driven path).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn set_font_scale(scale: f32) {
+    if scale.is_finite() && scale > 0.0 {
+        FONT_SCALE_BITS.store(scale.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// Stores the locale the host reported (called by the host-driven path).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn set_locale(locale: String) {
+    *LOCALE.lock().expect("poisoned") = Some(locale);
+}
+
 // ── Safe area insets ─────────────────────────────────────────────────────────
 
 /// Query the safe area insets from the platform.

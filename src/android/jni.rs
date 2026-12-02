@@ -1930,6 +1930,33 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeLifecycle(
     super::host::lifecycle(phase);
 }
 
+/// `nativeConfiguration(boolean dark, float density, float fontScale, String locale)`, from
+/// `onConfigurationChanged` of a host that handles it without recreating its Activity.
+///
+/// # Safety
+/// Must only be called from the JVM, with a live `locale` string or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeConfiguration(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    dark: u8,
+    density: f32,
+    font_scale: f32,
+    locale: *mut std::ffi::c_void,
+) {
+    let _ = with_env(|env| {
+        let locale = unsafe { JObject::from_raw(env, locale as jni::sys::jobject) };
+        let locale = (!locale.is_null()).then(|| get_string(env, &locale));
+        super::host::configuration_changed(super::host::Configuration {
+            dark: Some(dark != 0),
+            density: Some(density),
+            font_scale: Some(font_scale),
+            locale: locale.filter(|locale| !locale.is_empty()),
+        });
+        Ok(())
+    });
+}
+
 /// `nativeTrimMemory(int level)`, from `onTrimMemory`.
 ///
 /// # Safety

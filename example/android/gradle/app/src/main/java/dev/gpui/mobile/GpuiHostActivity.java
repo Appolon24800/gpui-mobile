@@ -3,8 +3,10 @@ package dev.gpui.mobile;
 import android.app.Activity;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.DisplayMetrics;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -136,6 +138,16 @@ public class GpuiHostActivity extends Activity
         nativeTrimMemory(level);
     }
 
+    /** This Activity handles configuration changes itself, so GPUI is told what moved:
+     *  dark mode, the density, the font scale and the locale. */
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        boolean dark = (config.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        float density = config.densityDpi / (float) DisplayMetrics.DENSITY_DEFAULT;
+        String locale = config.getLocales().isEmpty() ? null : config.getLocales().get(0).toLanguageTag();
+        nativeConfiguration(dark, density, config.fontScale, locale);
+    }
+
     @Override public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
         nativeInsetsChanged();
         return insets;
@@ -206,6 +218,7 @@ public class GpuiHostActivity extends Activity
     private static native void nativePaused();
     private static native void nativeLifecycle(int phase);
     private static native void nativeTrimMemory(int level);
+    private static native void nativeConfiguration(boolean dark, float density, float fontScale, String locale);
     private static native void nativeBack();
     private static native void nativeInsetsChanged();
     private static native boolean nativeMotion(int action, int actionIndex, int[] ids, float[] xs, float[] ys);

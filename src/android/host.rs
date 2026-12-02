@@ -116,6 +116,8 @@ enum Command {
     Back,
     /// The system bars, cutout or keyboard moved; the insets are read afresh.
     InsetsChanged,
+    /// A configuration change the host handled without recreating its Activity.
+    Configuration(Configuration),
     /// Input arrives on the Java UI thread but GPUI may only be touched from the
     /// render thread, so both go through the queue like everything else.
     Touch(TouchPoint),
@@ -352,6 +354,32 @@ fn render_thread(launch: Launch, before_surface: bool) {
                         refresh_insets(&win);
                     }
                 }
+                Command::Configuration(change) => {
+                    let win = platform.primary_window();
+                    if let (Some(dark), Some(win)) = (change.dark, win.as_ref()) {
+                        win.set_appearance(match dark {
+                            true => super::window::WindowAppearance::Dark,
+                            false => super::window::WindowAppearance::Light,
+                        });
+                    }
+                    if let (Some(density), Some(win)) = (change.density, win.as_ref()) {
+                        win.set_scale_factor(density);
+                    }
+                    // Neither changes the window: views read them in `render`, so ask
+                    // for a frame that repaints everything.
+                    if change.font_scale.is_some() || change.locale.is_some() {
+                        if let Some(scale) = change.font_scale {
+                            crate::set_font_scale(scale);
+                        }
+                        if let Some(locale) = change.locale {
+                            crate::set_locale(locale);
+                            platform.notify_keyboard_layout_change();
+                        }
+                        if let Some(win) = win.as_ref() {
+                            win.request_full_repaint();
+                        }
+                    }
+                }
                 Command::Touch(point) => match platform.primary_window() {
                     Some(win) => win.handle_touch(point),
                     None => log::warn!("gpui-main: touch dropped — no window"),
@@ -503,6 +531,28 @@ pub fn back() {
 /// iteration.
 pub fn insets_changed() {
     post(Command::InsetsChanged);
+}
+
+/// A configuration change the host handled without recreating its Activity
+/// (`onConfigurationChanged`). Every field is optional: what is given is applied.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Configuration {
+    /// Whether the system is in dark mode; reaches `Window::on_appearance_changed`.
+    pub dark: Option<bool>,
+    /// The display density, physical px per logical px; the window is laid out again
+    /// at the new scale, as for a resize.
+    pub density: Option<f32>,
+    /// The user's font scale (`Configuration.fontScale`, `1.0` the default), kept for
+    /// `gpui_mobile::font_scale()`.
+    pub font_scale: Option<f32>,
+    /// The locale as a language tag (`en-US`), kept for `gpui_mobile::locale()`, and
+    /// reported as a keyboard layout change.
+    pub locale: Option<String>,
+}
+
+/// Reports a configuration change; see [`Configuration`]. Call on the Java UI thread.
+pub fn configuration_changed(change: Configuration) {
+    post(Command::Configuration(change));
 }
 
 /// Reports system bars and keyboard edges separately, in physical pixels as

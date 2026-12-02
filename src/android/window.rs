@@ -583,9 +583,7 @@ impl AndroidWindow {
         if let Some(bridge) = self.a11y.lock().as_mut() {
             bridge.attach();
         }
-        // That repaint is not something GPUI knows it wants: ask the loop for
-        // the frame ourselves.
-        super::frame_source::resume();
+        self.request_full_repaint();
 
         // A recreated Activity can hand back a surface of a *different* size (the
         // classic case being a rotation that recreates the Activity). `handle_resize`
@@ -597,6 +595,34 @@ impl AndroidWindow {
         }
 
         Ok(())
+    }
+
+    /// Asks the loop for a frame that repaints everything, for a change GPUI cannot
+    /// see in its own state: a new swapchain, a font scale, a locale.
+    pub fn request_full_repaint(&self) {
+        self.force_render_once
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        super::frame_source::resume();
+    }
+
+    /// Stores the display density and tells GPUI, which lays the window out again
+    /// at the new scale. Values that are not positive change nothing.
+    pub fn set_scale_factor(&self, scale_factor: f32) {
+        if !(scale_factor.is_finite() && scale_factor > 0.0) {
+            return;
+        }
+        {
+            let mut state = self.state.lock();
+            if state.scale_factor == scale_factor {
+                return;
+            }
+            log::info!(
+                "AndroidWindow: scale factor {} → {scale_factor}",
+                state.scale_factor
+            );
+            state.scale_factor = scale_factor;
+        }
+        self.notify_resize();
     }
 
     /// Fire GPUI's resize callback with the dimensions currently stored for this
