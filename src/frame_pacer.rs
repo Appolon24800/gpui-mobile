@@ -19,7 +19,9 @@
 //! fling). Such demand is served at once; a loop that is behind draws
 //! back-to-back, exactly as it did before pacing, and returns to vsync
 //! pacing as soon as a frame fits the interval again. The first frame after
-//! an idle period is served at once for the same reason.
+//! an idle period is served at once for the same reason. The interval is the
+//! display's own, which a vsync source measures: pacing a 120 Hz display by
+//! 60 Hz holds every frame a little over 8 ms long until every other vsync.
 //!
 //! Without a vsync source (no looper on the thread, tests) the pacer falls
 //! back to a wall clock: demand becomes due one frame interval after the
@@ -33,16 +35,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The refresh intervals a measurement is taken for, 500 Hz down to 20 Hz.
+/// Anything else was not two consecutive vsyncs.
+const REFRESH_RANGE: std::ops::RangeInclusive<Duration> =
+    Duration::from_millis(2)..=Duration::from_millis(50);
+
 /// Posts one vsync callback that will call [`FramePacer::on_vsync`].
 pub(crate) type PostVsync = Box<dyn Fn()>;
+
+/// The refresh interval two consecutive vsyncs were `apart`, in nanoseconds,
+/// when that is one a display has.
+pub(crate) fn measured_interval(apart: i64) -> Option<Duration> {
+    let interval = Duration::from_nanos(apart.max(0) as u64);
+    REFRESH_RANGE.contains(&interval).then_some(interval)
+}
 
 pub(crate) struct FramePacer {
     /// `None` paces by wall clock at `interval`.
     post_vsync: Option<PostVsync>,
     /// The display's refresh interval: how long a frame may take before the
     /// next one stops waiting for a vsync, and the spacing of the fallback
-    /// clock.
-    interval: Duration,
+    /// clock. The vsync source measures it as the display changes its rate.
+    interval: Cell<Duration>,
     /// A vsync callback is posted and has not fired yet.
     posted: Cell<bool>,
     /// A vsync fired (or the fallback clock ran out) and the frame it owes has
@@ -61,7 +75,7 @@ impl FramePacer {
     pub(crate) fn with_vsync(post_vsync: PostVsync, interval: Duration) -> Self {
         Self {
             post_vsync: Some(post_vsync),
-            interval,
+            interval: Cell::new(interval),
             posted: Cell::new(false),
             due: Cell::new(false),
             fallback_due_at: Cell::new(None),
@@ -73,12 +87,24 @@ impl FramePacer {
     pub(crate) fn with_clock(interval: Duration) -> Self {
         Self {
             post_vsync: None,
-            interval,
+            interval: Cell::new(interval),
             posted: Cell::new(false),
             due: Cell::new(false),
             fallback_due_at: Cell::new(None),
             last_frame_at: Cell::new(None),
         }
+    }
+
+    /// Sets the display's refresh interval, which the vsync source measures
+    /// because a display changes its rate to save power. A shorter interval
+    /// from here on lets frames it had been waiting for start at once.
+    pub(crate) fn set_interval(&self, interval: Duration) {
+        self.interval.set(interval);
+    }
+
+    /// The refresh interval the pacer paces by now.
+    pub(crate) fn interval(&self) -> Duration {
+        self.interval.get()
     }
 
     /// Records demand for a frame. The first demand since the last frame
@@ -92,7 +118,7 @@ impl FramePacer {
         let interval_elapsed = self
             .last_frame_at
             .get()
-            .is_none_or(|last| now.duration_since(last) >= self.interval);
+            .is_none_or(|last| now.duration_since(last) >= self.interval.get());
         match &self.post_vsync {
             Some(_) if interval_elapsed => self.due.set(true),
             Some(post) => {
@@ -103,7 +129,7 @@ impl FramePacer {
                 let earliest = self
                     .last_frame_at
                     .get()
-                    .map_or(now, |last| last + self.interval);
+                    .map_or(now, |last| last + self.interval.get());
                 self.fallback_due_at.set(Some(earliest.max(now)));
             }
         }
@@ -299,6 +325,40 @@ mod tests {
         pacer.on_vsync();
         assert!(pacer.take_frame(now));
         assert!(!pacer.take_frame(now));
+    }
+
+    #[test]
+    fn a_measured_interval_decides_what_overran() {
+        let now = Instant::now();
+        let (pacer, posts) = vsync_pacer_after_frame(now);
+        // The display turned out to run twice as fast as the pacer assumed.
+        pacer.set_interval(INTERVAL / 2);
+
+        // A frame as long as half the assumed interval overran a whole one of
+        // the display's, so the demand it raised is due at once.
+        let later = now + INTERVAL / 2;
+        pacer.schedule(later);
+        assert_eq!(posts.get(), 0);
+        assert!(pacer.take_frame(later));
+
+        // A frame inside the measured interval still waits for a vsync.
+        pacer.schedule(later + Duration::from_millis(4));
+        assert_eq!(posts.get(), 1);
+    }
+
+    #[test]
+    fn an_interval_is_read_for_the_rates_a_display_has() {
+        let hertz = |rate: i64| 1_000_000_000 / rate;
+        assert_eq!(
+            measured_interval(hertz(120)),
+            Some(Duration::from_nanos(8_333_333))
+        );
+        assert_eq!(
+            measured_interval(hertz(60)),
+            Some(Duration::from_nanos(16_666_666))
+        );
+        assert_eq!(measured_interval(1_000), None, "far too short");
+        assert_eq!(measured_interval(-8_333_333), None, "backwards in time");
     }
 
     #[test]

@@ -37,28 +37,53 @@
 //! [`FramePacer`]; this module is the thread-local instance plus the vsync
 //! thread and `ALooper` glue around it. Without a choreographer (no looper
 //! available to the vsync thread) the pacer spaces frames by a 60 Hz clock.
+//!
+//! With one, the vsync thread measures the display's refresh interval: every
+//! so often a callback has the next one measured too, and the frame times of
+//! the two are one interval apart. The pacer waits for a vsync only
+//! while a frame fits in that interval, so on a 120 Hz display a frame a
+//! little over 8 ms long starts at once instead of waiting for every other
+//! vsync, which read as 60 Hz.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    os::raw::c_long,
     ptr,
     sync::{
-        atomic::{AtomicBool, AtomicPtr, Ordering},
+        atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
         mpsc, OnceLock,
     },
     time::{Duration, Instant},
 };
 
-use crate::frame_pacer::FramePacer;
+use crate::frame_pacer::{measured_interval, FramePacer};
 
 /// Longest the loop blocks with nothing due; a missed wakeup costs at most
 /// this much latency instead of a frozen app.
 const IDLE_POLL_CAP: Duration = Duration::from_secs(1);
 
-/// The refresh interval the pacer assumes: a frame slower than this stops
-/// waiting for vsyncs, and the clock fallback spaces frames by it. 60 Hz is
-/// the common case; a faster display only makes an overrunning frame wait
-/// one extra vsync before pacing gives way.
+/// The refresh interval the pacer assumes until the vsync thread has measured
+/// the display's: a frame slower than this stops waiting for vsyncs, and the
+/// clock fallback spaces frames by it. 60 Hz is the common case.
 const REFRESH_INTERVAL: Duration = Duration::from_micros(16_667);
+/// How long a measurement holds for. A display changes its refresh rate to
+/// save power, between gestures and once a hand has rested a while.
+const MEASURE_EVERY: Duration = Duration::from_millis(250);
+
+/// The refresh interval the vsync thread last measured between two consecutive
+/// vsyncs, in nanoseconds. Zero until then.
+static REFRESH_NANOS: AtomicU64 = AtomicU64::new(0);
+
+/// The choreographer, which only its own thread may post a callback to.
+static CHOREOGRAPHER: AtomicPtr<ndk_sys::AChoreographer> = AtomicPtr::new(ptr::null_mut());
+
+thread_local! {
+    /// When the vsync thread last asked for the next vsync to measure the interval.
+    static MEASURED: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The frame time the callback in flight measures the interval from.
+    static MEASURED_FROM: Cell<Option<c_long>> = const { Cell::new(None) };
+}
 
 thread_local! {
     /// The loop thread's pacer, installed by [`install`].
@@ -147,6 +172,7 @@ fn vsync_thread(ready: mpsc::Sender<bool>) {
         return;
     }
     VSYNC_LOOPER.store(looper, Ordering::Release);
+    CHOREOGRAPHER.store(choreographer, Ordering::Release);
     let _ = ready.send(true);
 
     loop {
@@ -168,12 +194,42 @@ fn vsync_thread(ready: mpsc::Sender<bool>) {
     }
 }
 
-unsafe extern "C" fn on_vsync(
-    _frame_time_nanos: std::os::raw::c_long,
-    _data: *mut std::ffi::c_void,
-) {
+unsafe extern "C" fn on_vsync(frame_time_nanos: c_long, _data: *mut c_void) {
     FRAME_DUE.store(true, Ordering::Release);
     wake_looper(&MAIN_LOOPER);
+    measure_refresh_rate(frame_time_nanos);
+}
+
+/// Has the next vsync measure the interval, when the last measurement is
+/// stale. Both are consecutive vsyncs then, so their frame times are one
+/// refresh interval apart, whatever rate the display has settled on. Runs on
+/// the vsync thread.
+fn measure_refresh_rate(frame_time_nanos: c_long) {
+    let now = Instant::now();
+    let stale = MEASURED
+        .with(|measured| measured.replace(Some(now)))
+        .is_none_or(|measured| now.duration_since(measured) >= MEASURE_EVERY);
+    if !stale {
+        return;
+    }
+    MEASURED_FROM.with(|from| from.set(Some(frame_time_nanos)));
+    let choreographer = CHOREOGRAPHER.load(Ordering::Acquire);
+    // SAFETY: the choreographer belongs to this thread and lives as long as
+    // it; the callback takes no data pointer.
+    unsafe {
+        ndk_sys::AChoreographer_postFrameCallback(choreographer, Some(on_measured), ptr::null_mut())
+    };
+}
+
+unsafe extern "C" fn on_measured(frame_time_nanos: c_long, _data: *mut c_void) {
+    let Some(from) = MEASURED_FROM.with(Cell::take) else {
+        return;
+    };
+    // A 32-bit ABI carries the frame time in a `long` that wraps. The
+    // difference of two of them survives that.
+    if let Some(interval) = measured_interval(frame_time_nanos.wrapping_sub(from) as i64) {
+        REFRESH_NANOS.store(interval.as_nanos() as u64, Ordering::Release);
+    }
 }
 
 fn wake_looper(looper: &AtomicPtr<ndk_sys::ALooper>) {
@@ -192,6 +248,11 @@ fn with_pacer<R>(f: impl FnOnce(&FramePacer) -> R) -> Option<R> {
         let pacer = slot.as_ref()?;
         if FRAME_DUE.swap(false, Ordering::AcqRel) {
             pacer.on_vsync();
+        }
+        let measured = Duration::from_nanos(REFRESH_NANOS.load(Ordering::Acquire));
+        // Zero until the vsync thread has measured the display.
+        if !measured.is_zero() && measured != pacer.interval() {
+            pacer.set_interval(measured);
         }
         Some(f(pacer))
     })
