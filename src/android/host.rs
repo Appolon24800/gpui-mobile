@@ -337,6 +337,7 @@ fn render_thread(launch: Launch, before_surface: bool) {
                     platform.set_lifecycle_phase(AppLifecyclePhase::Inactive);
                     if let Some(win) = platform.primary_window() {
                         win.set_active(false);
+                        win.release_offscreen_targets();
                     }
                 }
                 Command::Lifecycle(phase) => platform.set_lifecycle_phase(phase),
@@ -344,6 +345,9 @@ fn render_thread(launch: Launch, before_surface: bool) {
                     // `TRIM_MEMORY_UI_HIDDEN` (20) reports visibility, not pressure.
                     if level >= 10 && level != 20 {
                         platform.memory_warning();
+                        if let Some(win) = platform.primary_window() {
+                            win.release_offscreen_targets();
+                        }
                     }
                 }
                 Command::Back => super::back::press(&platform),

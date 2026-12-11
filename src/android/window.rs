@@ -630,6 +630,16 @@ impl AndroidWindow {
     ///
     /// Drops the renderer (and therefore the wgpu surface) but keeps the window
     /// struct alive so callbacks are preserved.
+    /// Lets go of every offscreen target the renderer keeps, for the window going to the
+    /// background or the system running short of memory. On Android they are kept for minutes
+    /// otherwise, since mapping one again costs the driver milliseconds on the next frame.
+    pub fn release_offscreen_targets(&self) {
+        let mut state = self.state.lock();
+        if let Some(ref mut renderer) = state.renderer {
+            renderer.release_offscreen_targets();
+        }
+    }
+
     pub fn term_window(&self) {
         let mut state = self.state.lock();
 
