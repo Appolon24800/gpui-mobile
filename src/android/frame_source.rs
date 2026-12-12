@@ -206,12 +206,15 @@ unsafe extern "C" fn on_vsync(frame_time_nanos: c_long, _data: *mut c_void) {
 /// the vsync thread.
 fn measure_refresh_rate(frame_time_nanos: c_long) {
     let now = Instant::now();
-    let stale = MEASURED
-        .with(|measured| measured.replace(Some(now)))
-        .is_none_or(|measured| now.duration_since(measured) >= MEASURE_EVERY);
-    if !stale {
+    // Only advance the sample time when requesting a measurement. Updating it
+    // on every callback would never sample again during continuous animation.
+    if MEASURED
+        .with(Cell::get)
+        .is_some_and(|last| now.duration_since(last) < MEASURE_EVERY)
+    {
         return;
     }
+    MEASURED.with(|measured| measured.set(Some(now)));
     MEASURED_FROM.with(|from| from.set(Some(frame_time_nanos)));
     let choreographer = CHOREOGRAPHER.load(Ordering::Acquire);
     // SAFETY: the choreographer belongs to this thread and lives as long as
@@ -240,6 +243,12 @@ fn wake_looper(looper: &AtomicPtr<ndk_sys::ALooper>) {
     }
 }
 
+/// Latest measured refresh interval, shared by GPUI and the frame pacer.
+pub(crate) fn refresh_interval() -> Option<Duration> {
+    let nanos = REFRESH_NANOS.load(Ordering::Acquire);
+    (nanos != 0).then(|| Duration::from_nanos(nanos))
+}
+
 /// Runs `f` on the loop thread's pacer after handing it any vsync the vsync
 /// thread reported since the last call.
 fn with_pacer<R>(f: impl FnOnce(&FramePacer) -> R) -> Option<R> {
@@ -249,9 +258,7 @@ fn with_pacer<R>(f: impl FnOnce(&FramePacer) -> R) -> Option<R> {
         if FRAME_DUE.swap(false, Ordering::AcqRel) {
             pacer.on_vsync();
         }
-        let measured = Duration::from_nanos(REFRESH_NANOS.load(Ordering::Acquire));
-        // Zero until the vsync thread has measured the display.
-        if !measured.is_zero() && measured != pacer.interval() {
+        if let Some(measured) = refresh_interval() {
             pacer.set_interval(measured);
         }
         Some(f(pacer))

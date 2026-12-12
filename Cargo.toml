@@ -64,7 +64,7 @@ futures      = "0.3"
 raw-window-handle = "0.6"
 
 # ── GPUI core crate (provides Platform trait, event types, geometry, etc.) ───
-gpui = { git = "https://github.com/Appolon24800/gpui", rev = "d030816596f2a4d1e0a14184bd59217f43974d78", default-features = false }
+gpui = { git = "https://github.com/Appolon24800/gpui", rev = "a9c041bc4eba571cdb65d1b8e2e084c462095ab0", default-features = false }
 
 # ── iOS ──────────────────────────────────────────────────────────────────────
 
@@ -81,15 +81,15 @@ uuid                = { version = "1", features = ["v4", "v5"] }
 block2              = "0.6"
 
 # wgpu renderer (Metal backend on iOS/Android)
-gpui_wgpu = { git = "https://github.com/Appolon24800/gpui", rev = "d030816596f2a4d1e0a14184bd59217f43974d78", features = ["font-kit"] }
-wgpu = { git = "https://github.com/Appolon24800/wgpu", rev = "2da8454f58762290e50629a3b7c02e0f2c856207" }
+gpui_wgpu = { package = "gpui_renderer_wgpu", git = "https://github.com/Appolon24800/gpui", rev = "a9c041bc4eba571cdb65d1b8e2e084c462095ab0", features = ["font-kit"] }
+wgpu = { git = "https://github.com/Appolon24800/wgpu", rev = "1fdd4c6d2b87b54c1a09ea76e7cb55355421591e" }
 
 # Text / font stack
 pathfinder_geometry = "0.5"
 smallvec            = { version = "1.6", features = ["union", "const_new"] }
 
 # font-kit (same registry package as gpui-pre-wgpu)
-font-kit = { package = "zed-font-kit", version = "0.14.1-zed", git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", default-features = false }
+font-kit = { package = "zed-font-kit", version = "=0.3.0", default-features = false }
 
 # ── Android ──────────────────────────────────────────────────────────────────
 
@@ -112,7 +112,7 @@ android_logger = "0.15"
 
 # wgpu renderer (Vulkan backend on Android)
 # Android uses Cosmic Text and system fonts; font-kit pulls in desktop Fontconfig.
-gpui_wgpu = { git = "https://github.com/Appolon24800/gpui", rev = "d030816596f2a4d1e0a14184bd59217f43974d78" }
+gpui_wgpu = { package = "gpui_renderer_wgpu", git = "https://github.com/Appolon24800/gpui", rev = "a9c041bc4eba571cdb65d1b8e2e084c462095ab0" }
 
 # rustc-hash is required by the PlatformKeyboardMapper trait signature
 rustc-hash = "2"
@@ -125,7 +125,7 @@ accesskit_android = { version = "0.7", features = ["embedded-dex"], optional = t
 # ── dev ──────────────────────────────────────────────────────────────────────
 
 [dev-dependencies]
-gpui = { git = "https://github.com/Appolon24800/gpui", rev = "d030816596f2a4d1e0a14184bd59217f43974d78", default-features = false, features = ["test-support"] }
+gpui = { git = "https://github.com/Appolon24800/gpui", rev = "a9c041bc4eba571cdb65d1b8e2e084c462095ab0", default-features = false, features = ["test-support"] }
 
 # ── profiles ─────────────────────────────────────────────────────────────────
 

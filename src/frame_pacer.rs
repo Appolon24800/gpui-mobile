@@ -102,11 +102,6 @@ impl FramePacer {
         self.interval.set(interval);
     }
 
-    /// The refresh interval the pacer paces by now.
-    pub(crate) fn interval(&self) -> Duration {
-        self.interval.get()
-    }
-
     /// Records demand for a frame. The first demand since the last frame
     /// posts a vsync callback; later ones ride on it. Demand that arrives an
     /// interval or more after the last frame began is due at once (see the
