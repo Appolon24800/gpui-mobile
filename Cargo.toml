@@ -64,7 +64,7 @@ futures      = "0.3"
 raw-window-handle = "0.6"
 
 # ── GPUI core crate (provides Platform trait, event types, geometry, etc.) ───
-gpui = { git = "https://github.com/Appolon24800/gpui", rev = "3d30c0ff59ab0c749a8175f1c28196a430f29073", default-features = false }
+gpui = { git = "https://github.com/Appolon24800/gpui", rev = "d030816596f2a4d1e0a14184bd59217f43974d78", default-features = false }
 
 # ── iOS ──────────────────────────────────────────────────────────────────────
 
@@ -81,7 +81,7 @@ uuid                = { version = "1", features = ["v4", "v5"] }
 block2              = "0.6"
 
 # wgpu renderer (Metal backend on iOS/Android)
-gpui_wgpu = { git = "https://github.com/Appolon24800/gpui", rev = "3d30c0ff59ab0c749a8175f1c28196a430f29073", features = ["font-kit"] }
+gpui_wgpu = { git = "https://github.com/Appolon24800/gpui", rev = "d030816596f2a4d1e0a14184bd59217f43974d78", features = ["font-kit"] }
 wgpu = { git = "https://github.com/Appolon24800/wgpu", rev = "2da8454f58762290e50629a3b7c02e0f2c856207" }
 
 # Text / font stack
@@ -112,7 +112,7 @@ android_logger = "0.15"
 
 # wgpu renderer (Vulkan backend on Android)
 # Android uses Cosmic Text and system fonts; font-kit pulls in desktop Fontconfig.
-gpui_wgpu = { git = "https://github.com/Appolon24800/gpui", rev = "3d30c0ff59ab0c749a8175f1c28196a430f29073" }
+gpui_wgpu = { git = "https://github.com/Appolon24800/gpui", rev = "d030816596f2a4d1e0a14184bd59217f43974d78" }
 
 # rustc-hash is required by the PlatformKeyboardMapper trait signature
 rustc-hash = "2"
@@ -125,7 +125,7 @@ accesskit_android = { version = "0.7", features = ["embedded-dex"], optional = t
 # ── dev ──────────────────────────────────────────────────────────────────────
 
 [dev-dependencies]
-gpui = { git = "https://github.com/Appolon24800/gpui", rev = "3d30c0ff59ab0c749a8175f1c28196a430f29073", default-features = false, features = ["test-support"] }
+gpui = { git = "https://github.com/Appolon24800/gpui", rev = "d030816596f2a4d1e0a14184bd59217f43974d78", default-features = false, features = ["test-support"] }
 
 # ── profiles ─────────────────────────────────────────────────────────────────
 
