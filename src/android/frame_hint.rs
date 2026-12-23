@@ -17,6 +17,7 @@ use std::{ffi::c_void, ptr::NonNull, time::Duration};
 type GetManager = unsafe extern "C" fn() -> *mut c_void;
 type CreateSession = unsafe extern "C" fn(*mut c_void, *const i32, usize, i64) -> *mut c_void;
 type SetDuration = unsafe extern "C" fn(*mut c_void, i64) -> i32;
+type CloseSession = unsafe extern "C" fn(*mut c_void);
 
 /// The share of a refresh the CPU may take, in percent. What is left is for the
 /// GPU. Android's own renderer aims for the same.
@@ -35,6 +36,7 @@ struct Session {
     target: Duration,
     set_target: SetDuration,
     report: SetDuration,
+    close: CloseSession,
 }
 
 impl FrameHint {
@@ -63,7 +65,20 @@ impl FrameHint {
         session.aim(target);
         let before = cpu_time();
         frame();
-        session.report(cpu_time().saturating_sub(before));
+        let status = session.report(cpu_time().saturating_sub(before));
+        if status != 0 {
+            // The power service went away. Drawing goes on as if there were none.
+            log::warn!("frame_hint: a report failed with status {status}, no more hints");
+            self.session = None;
+            self.unsupported = true;
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the session after this.
+        unsafe { (self.close)(self.raw.as_ptr()) };
     }
 }
 
@@ -78,6 +93,8 @@ impl Session {
                 std::mem::transmute(symbol(c"APerformanceHint_updateTargetWorkDuration")?);
             let report: SetDuration =
                 std::mem::transmute(symbol(c"APerformanceHint_reportActualWorkDuration")?);
+            let close: CloseSession =
+                std::mem::transmute(symbol(c"APerformanceHint_closeSession")?);
             let manager = NonNull::new(manager())?;
             let thread = libc::gettid();
             let raw = NonNull::new(create(manager.as_ptr(), &thread, 1, nanos(target)))?;
@@ -87,6 +104,7 @@ impl Session {
                 target,
                 set_target,
                 report,
+                close,
             })
         }
     }
@@ -102,10 +120,11 @@ impl Session {
         unsafe { (self.set_target)(self.raw.as_ptr(), nanos(target)) };
     }
 
-    fn report(&self, work: Duration) {
+    /// Answers with zero, or with the error.
+    fn report(&self, work: Duration) -> i32 {
         // Android refuses a duration of zero.
         // SAFETY: as in `aim`.
-        unsafe { (self.report)(self.raw.as_ptr(), nanos(work).max(1)) };
+        unsafe { (self.report)(self.raw.as_ptr(), nanos(work).max(1)) }
     }
 }
 
