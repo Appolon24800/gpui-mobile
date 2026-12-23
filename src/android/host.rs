@@ -454,6 +454,14 @@ fn on_surface_created(
     }
 }
 
+/// Starts to set the GPU up on a thread of its own, which takes a phone 100 ms and needs no
+/// surface. Call it once a surface is on its way and nothing changes the process's environment
+/// any more, since the drivers read it. Without this call the render thread does that work when
+/// the first surface arrives.
+pub fn prepare_gpu() {
+    gpui_wgpu::WgpuContext::prepare();
+}
+
 /// Hand a `Surface` to the render thread. Call from both `surfaceCreated` and
 /// `surfaceChanged`; a repeat of the surface already held is treated as a resize.
 pub fn surface_created(window: NativeWindow, scale: f32) {
