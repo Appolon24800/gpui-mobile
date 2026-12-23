@@ -157,6 +157,7 @@ pub(crate) mod clipboard;
 pub mod dispatcher;
 pub mod display;
 mod document_picker;
+mod frame_hint;
 pub(crate) mod frame_source;
 pub mod host;
 pub mod jni;

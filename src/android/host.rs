@@ -300,6 +300,7 @@ fn render_thread(launch: Launch, before_surface: bool) {
         launch: Some(launch),
         handle: None,
     };
+    let mut hint = super::frame_hint::FrameHint::new();
     if before_surface {
         launch_app(&platform, &mut app);
     }
@@ -380,7 +381,9 @@ fn render_thread(launch: Launch, before_surface: bool) {
         let can_draw = window.as_ref().is_some_and(|win| win.is_active());
         if can_draw && super::frame_source::take_frame() {
             if let Some(win) = &window {
-                win.request_frame();
+                hint.measure(super::frame_source::refresh_interval(), || {
+                    win.request_frame()
+                });
             }
         }
 
