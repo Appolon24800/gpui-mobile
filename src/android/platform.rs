@@ -256,6 +256,16 @@ fn font_has_cbdt_tables(data: &[u8]) -> bool {
     false
 }
 
+/// Maps a system font for as long as the process lives, since the text system keeps every font
+/// it is given. Reading them instead copies 40 MB at each start, most of it glyphs of the CJK
+/// font that no text asks for, and keeps that much memory.
+fn map_font(path: &str) -> std::io::Result<&'static [u8]> {
+    let file = std::fs::File::open(path)?;
+    // SAFETY: the system partitions are read-only, and an updated font arrives as a new file.
+    let font = unsafe { memmap2::Mmap::map(&file) }?;
+    Ok(Box::leak(Box::new(font)))
+}
+
 /// Load a file from the Android APK assets directory via the NDK
 /// `AAssetManager`.
 ///
@@ -350,10 +360,10 @@ impl AndroidPlatform {
             ];
             let mut font_data: Vec<std::borrow::Cow<'static, [u8]>> = Vec::new();
             for path in font_paths {
-                match std::fs::read(path) {
+                match map_font(path) {
                     Ok(bytes) => {
                         log::info!("loaded system font: {path} ({} bytes)", bytes.len());
-                        font_data.push(std::borrow::Cow::Owned(bytes));
+                        font_data.push(std::borrow::Cow::Borrowed(bytes));
                     }
                     Err(e) => {
                         log::debug!("skipping system font {path}: {e}");
@@ -370,13 +380,13 @@ impl AndroidPlatform {
             let system_emoji_path = "/system/fonts/NotoColorEmoji.ttf";
             let mut emoji_loaded = false;
 
-            if let Ok(system_emoji_bytes) = std::fs::read(system_emoji_path) {
-                if font_has_cbdt_tables(&system_emoji_bytes) {
+            if let Ok(system_emoji_bytes) = map_font(system_emoji_path) {
+                if font_has_cbdt_tables(system_emoji_bytes) {
                     log::info!(
                         "system emoji font has CBDT tables — using it ({} bytes)",
                         system_emoji_bytes.len()
                     );
-                    font_data.push(std::borrow::Cow::Owned(system_emoji_bytes));
+                    font_data.push(std::borrow::Cow::Borrowed(system_emoji_bytes));
                     emoji_loaded = true;
                 } else {
                     log::info!(

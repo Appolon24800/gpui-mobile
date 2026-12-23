@@ -97,6 +97,7 @@ font-kit = { package = "zed-font-kit", version = "=0.3.0", default-features = fa
 # JNI / NDK bindings
 jni         = "0.22"
 libc        = "0.2"
+memmap2     = "0.9"
 # Keep `ndk` on the baseline `nativewindow` feature set. Enabling
 # `api-level-31` links API 31 symbols directly, so the shared library
 # fails to `dlopen` on older Android versions before our own code runs.
