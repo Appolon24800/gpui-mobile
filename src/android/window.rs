@@ -1356,6 +1356,8 @@ pub struct AndroidPlatformWindow {
     window: Arc<AndroidWindow>,
     display: Option<Rc<dyn PlatformDisplay>>,
     input_handler: Rc<RefCell<Option<PlatformInputHandler>>>,
+    /// Contacts on their way to GPUI, shared by the touch and the frame callback.
+    touches: Arc<Mutex<super::touch_relay::TouchRelay>>,
     ime_input_callback:
         Arc<Mutex<Box<dyn FnMut(gpui::PlatformInput) -> DispatchEventResult + Send>>>,
     title: String,
@@ -1368,6 +1370,7 @@ impl AndroidPlatformWindow {
             window,
             display,
             input_handler: Rc::new(RefCell::new(None)),
+            touches: Arc::new(Mutex::new(super::touch_relay::TouchRelay::new())),
             ime_input_callback: Arc::new(Mutex::new(Box::new(|_| DispatchEventResult::default()))),
             title: String::new(),
         }
@@ -1570,9 +1573,21 @@ impl PlatformWindow for AndroidPlatformWindow {
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         let input_handler = Rc::clone(&self.input_handler);
         let input_callback = Arc::clone(&self.ime_input_callback);
+        let touches = Arc::clone(&self.touches);
+        let window = Arc::downgrade(&self.window);
         let mut callback = callback;
         let callback: Box<dyn FnMut(RequestFrameOptions)> = Box::new(move |options| {
             super::text_input::drain(&input_handler, &mut **input_callback.lock());
+            if let Some(window) = window.upgrade() {
+                let mut touches = touches.lock();
+                let frame_time = options.frame_time.unwrap_or_else(std::time::Instant::now);
+                touches.frame(frame_time, window.scale_factor(), &mut |event| {
+                    input_callback.lock()(gpui::PlatformInput::Touch(event));
+                });
+                if touches.is_behind() {
+                    super::frame_source::schedule_frame();
+                }
+            }
             callback(options);
             super::text_input::publish(&input_handler);
         });
@@ -1599,6 +1614,7 @@ impl PlatformWindow for AndroidPlatformWindow {
                 force_render: text_dirty || surface_new,
                 signal_at: None,
                 signal_source: FrameRequestSource::default(),
+                frame_time: super::frame_source::frame_time(),
             });
         });
     }
@@ -1631,54 +1647,21 @@ impl PlatformWindow for AndroidPlatformWindow {
 
         // Preserve raw contacts so GPUI can arbitrate long presses, claimed
         // control drags and ordinary pans, including hover suppression and inertia.
-        // `FlingGuard` keeps a contact that stops a fling from inheriting its axis.
+        // `TouchRelay` holds their movement until the next frame.
         {
             let cb = Arc::clone(&input_cb);
             let window = Arc::downgrade(&self.window);
-            let mut next_id = 0u64;
-            let mut next_touch_id = move || {
-                let id = gpui::TouchId(next_id);
-                next_id = next_id.checked_add(1).expect("touch ID exhausted");
-                id
-            };
-            let mut active_touches = HashMap::new();
-            let mut fling_guard = crate::fling_guard::FlingGuard::new();
+            let touches = Arc::clone(&self.touches);
             self.window.on_touch(move |touch| {
-                let phase = match touch.action {
-                    0 => gpui::TouchPhase::Started,
-                    1 => gpui::TouchPhase::Ended,
-                    2 => gpui::TouchPhase::Moved,
-                    3 => gpui::TouchPhase::Cancelled,
-                    _ => return,
-                };
-                let id = if phase == gpui::TouchPhase::Started {
-                    // Android pointer IDs are reused after release.
-                    let id = next_touch_id();
-                    active_touches.insert(touch.id, id);
-                    id
-                } else {
-                    let Some(id) = active_touches.get(&touch.id).copied() else {
-                        return;
-                    };
-                    id
-                };
                 let Some(window) = window.upgrade() else {
                     return;
                 };
-                let scale = window.scale_factor();
-                let event = gpui::TouchEvent {
-                    id,
-                    phase,
-                    position: gpui::point(gpui::px(touch.x / scale), gpui::px(touch.y / scale)),
-                    predicted_position: None,
-                    force: None,
-                };
-                let mut cb = cb.lock();
-                fling_guard.relay(event, &mut next_touch_id, |event| {
-                    cb(gpui::PlatformInput::Touch(event));
+                let mut touches = touches.lock();
+                touches.handle(&touch, window.scale_factor(), &mut |event| {
+                    cb.lock()(gpui::PlatformInput::Touch(event));
                 });
-                if matches!(phase, gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled) {
-                    active_touches.remove(&touch.id);
+                if touches.is_behind() {
+                    super::frame_source::schedule_frame();
                 }
             });
         }
@@ -2256,6 +2239,7 @@ mod tests {
             x: 100.0,
             y: 200.0,
             action: 0,
+            time: std::time::Instant::now(),
         });
 
         let pts = received.lock();
@@ -2367,6 +2351,7 @@ mod tests {
             x: 100.,
             y,
             action,
+            time: std::time::Instant::now(),
         });
     }
 
@@ -2423,6 +2408,7 @@ mod tests {
             x: 120.,
             y: 220.,
             action: 0,
+            time: std::time::Instant::now(),
         });
         send_touch(&window, 1, 200.);
         send_touch(&window, 0, 200.);

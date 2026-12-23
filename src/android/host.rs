@@ -541,9 +541,19 @@ fn refresh_insets(window: &super::window::AndroidWindow) {
 /// (`POINTER_DOWN`/`POINTER_UP` collapsed to `DOWN`/`UP` for the affected pointer
 /// only) is the same one [`super::jni`] applies on the `android-activity` path.
 ///
+/// `time` is when the panel reported the event, from [`event_instant`](super::event_instant).
+/// The movement a frame shows is worked out from the times, so a host that asks Android for
+/// events as they happen (`View.requestUnbufferedDispatch`) scrolls most evenly: without that,
+/// they arrive once a refresh, in a race with the frame they belong to.
+///
 /// Returns `false` when the touch lands on a platform view. The host should then
 /// return `false` from `onTouchEvent` so the Java view hierarchy handles it.
-pub fn motion_event(action: u32, action_index: usize, pointers: &[Pointer]) -> bool {
+pub fn motion_event(
+    action: u32,
+    action_index: usize,
+    pointers: &[Pointer],
+    time: std::time::Instant,
+) -> bool {
     let registry = crate::platform_view::PlatformViewRegistry::global();
     if registry.active_view_count() > 0 {
         let primary_index = match action {
@@ -574,6 +584,7 @@ pub fn motion_event(action: u32, action_index: usize, pointers: &[Pointer]) -> b
             x: pointer.x,
             y: pointer.y,
             action: touch_action,
+            time,
         }));
     }
     true

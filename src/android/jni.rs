@@ -576,6 +576,7 @@ fn process_input_events(app: &AndroidApp) {
                                     x: pointer.x(),
                                     y: pointer.y(),
                                     action: touch_action,
+                                    time: crate::android::event_instant(motion_event.event_time()),
                                 };
 
                                 log::debug!(
@@ -2024,6 +2025,8 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiHostActivity_nativeMotion(
             action.max(0) as u32,
             action_index.max(0) as usize,
             &pointers,
+            // This activity does not pass the event's own time on.
+            std::time::Instant::now(),
         ))
     });
     match taken {

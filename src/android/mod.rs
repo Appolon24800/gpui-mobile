@@ -164,6 +164,7 @@ pub mod keyboard;
 pub mod platform;
 pub mod platform_view;
 mod text_input;
+mod touch_relay;
 pub mod window;
 
 // ── public re-exports ─────────────────────────────────────────────────────────
@@ -239,6 +240,25 @@ pub struct TouchPoint {
     pub y: f32,
     /// `AMOTION_EVENT_ACTION_*` action masked to a single pointer.
     pub action: u32,
+    /// When the panel reported it, from [`event_instant`].
+    pub time: std::time::Instant,
+}
+
+/// The [`Instant`](std::time::Instant) of a time Android gives in nanoseconds of
+/// `CLOCK_MONOTONIC`, such as an event's or a frame's. Never later than now. A 32-bit ABI
+/// carries some of those in a `long` that wraps, which only the difference to now survives.
+pub fn event_instant(nanos: i64) -> std::time::Instant {
+    let now = std::time::Instant::now();
+    let mut clock = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock` is valid for writes, and the call cannot fail for this clock.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut clock) };
+    let monotonic = clock.tv_sec as i64 * 1_000_000_000 + clock.tv_nsec as i64;
+    let age = (monotonic as std::ffi::c_long).wrapping_sub(nanos as std::ffi::c_long);
+    now.checked_sub(std::time::Duration::from_nanos(age.max(0) as u64))
+        .unwrap_or(now)
 }
 
 // ── shared logging helper ─────────────────────────────────────────────────────

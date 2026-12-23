@@ -99,6 +99,7 @@ impl FlingGuard {
                             phase,
                             position: event.position,
                             predicted_position: None,
+                            time: event.time,
                             force: None,
                         });
                     }
@@ -148,6 +149,7 @@ mod tests {
             phase,
             position: point(px(x), px(y)),
             predicted_position: None,
+            time: None,
             force: None,
         }
     }

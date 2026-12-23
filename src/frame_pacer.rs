@@ -40,6 +40,10 @@ use std::{
 const REFRESH_RANGE: std::ops::RangeInclusive<Duration> =
     Duration::from_millis(2)..=Duration::from_millis(50);
 
+/// How long after a vsync the refreshes that follow it can be counted from it. The interval is
+/// measured to a few microseconds, which adds up.
+const MAX_EXTRAPOLATION: Duration = Duration::from_millis(100);
+
 /// Posts one vsync callback that will call [`FramePacer::on_vsync`].
 pub(crate) type PostVsync = Box<dyn Fn()>;
 
@@ -48,6 +52,17 @@ pub(crate) type PostVsync = Box<dyn Fn()>;
 pub(crate) fn measured_interval(apart: i64) -> Option<Duration> {
     let interval = Duration::from_nanos(apart.max(0) as u64);
     REFRESH_RANGE.contains(&interval).then_some(interval)
+}
+
+/// The latest refresh at `now` on a display that refreshed at `vsync` and does so every
+/// `interval`. After an idle time that would only be a guess, so `now` itself is the answer.
+pub(crate) fn latest_refresh(vsync: Instant, interval: Duration, now: Instant) -> Instant {
+    let since = now.saturating_duration_since(vsync);
+    if since > MAX_EXTRAPOLATION {
+        return now;
+    }
+    let refreshes = since.as_nanos() / interval.as_nanos().max(1);
+    vsync + interval * refreshes as u32
 }
 
 pub(crate) struct FramePacer {
@@ -201,6 +216,18 @@ mod tests {
         pacer.schedule(now);
         assert!(pacer.take_frame(now), "the first frame is served at once");
         (pacer, posts)
+    }
+
+    #[test]
+    fn a_frame_belongs_to_the_refresh_it_begins_in() {
+        let vsync = Instant::now();
+        let at = |ms: u64| latest_refresh(vsync, INTERVAL, vsync + Duration::from_millis(ms));
+        assert_eq!(at(0), vsync);
+        assert_eq!(at(15), vsync);
+        assert_eq!(at(16), vsync + INTERVAL);
+        assert_eq!(at(40), vsync + INTERVAL * 2);
+        let idle = vsync + Duration::from_secs(3);
+        assert_eq!(latest_refresh(vsync, INTERVAL, idle), idle);
     }
 
     #[test]

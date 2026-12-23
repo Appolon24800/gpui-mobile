@@ -52,12 +52,12 @@ use std::{
     ptr,
     sync::{
         atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
-        mpsc, OnceLock,
+        mpsc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
 
-use crate::frame_pacer::{measured_interval, FramePacer};
+use crate::frame_pacer::{latest_refresh, measured_interval, FramePacer};
 
 /// Longest the loop blocks with nothing due; a missed wakeup costs at most
 /// this much latency instead of a frozen app.
@@ -74,6 +74,9 @@ const MEASURE_EVERY: Duration = Duration::from_millis(250);
 /// The refresh interval the vsync thread last measured between two consecutive
 /// vsyncs, in nanoseconds. Zero until then.
 static REFRESH_NANOS: AtomicU64 = AtomicU64::new(0);
+
+/// When the last vsync the choreographer reported was, once one has been.
+static LAST_VSYNC: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// The choreographer, which only its own thread may post a callback to.
 static CHOREOGRAPHER: AtomicPtr<ndk_sys::AChoreographer> = AtomicPtr::new(ptr::null_mut());
@@ -195,6 +198,8 @@ fn vsync_thread(ready: mpsc::Sender<bool>) {
 }
 
 unsafe extern "C" fn on_vsync(frame_time_nanos: c_long, _data: *mut c_void) {
+    let vsync = super::event_instant(frame_time_nanos as i64);
+    *LAST_VSYNC.lock().expect("poisoned") = Some(vsync);
     FRAME_DUE.store(true, Ordering::Release);
     wake_looper(&MAIN_LOOPER);
     measure_refresh_rate(frame_time_nanos);
@@ -247,6 +252,13 @@ fn wake_looper(looper: &AtomicPtr<ndk_sys::ALooper>) {
 pub(crate) fn refresh_interval() -> Option<Duration> {
     let nanos = REFRESH_NANOS.load(Ordering::Acquire);
     (nanos != 0).then(|| Duration::from_nanos(nanos))
+}
+
+/// The refresh a frame that begins now is drawn for: the latest vsync, whether the choreographer
+/// was asked about it or not. `None` before it has reported any.
+pub(crate) fn frame_time() -> Option<Instant> {
+    let vsync = (*LAST_VSYNC.lock().expect("poisoned"))?;
+    Some(latest_refresh(vsync, refresh_interval()?, Instant::now()))
 }
 
 /// Runs `f` on the loop thread's pacer after handing it any vsync the vsync

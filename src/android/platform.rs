@@ -1057,6 +1057,8 @@ impl PlatformGestures for AndroidGestures {
             // the nominal 160 dpi pairing this constructor documents is the
             // right one.
             scroll_physics: ScrollPhysics::android(),
+            // `ScrollView` and `RecyclerView` leave the slop out of the first step.
+            pans_from_slop: true,
             // The rest of `ViewConfiguration` (touch slop, tap timeouts) is
             // close enough to GPUI's defaults to leave alone; reading the real
             // values over JNI is a separate change.
