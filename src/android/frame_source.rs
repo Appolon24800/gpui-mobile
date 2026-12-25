@@ -261,6 +261,18 @@ pub(crate) fn frame_time() -> Option<Instant> {
     Some(latest_refresh(vsync, refresh_interval()?, Instant::now()))
 }
 
+/// The refresh Android tells the time of only to the `millis`econd it began in, as its animation
+/// clock does.
+pub(crate) fn refresh_in(millis: i64) -> Instant {
+    let middle = millis.saturating_mul(1_000_000).saturating_add(500_000);
+    let told = super::event_instant(middle);
+    let vsync = *LAST_VSYNC.lock().expect("poisoned");
+    match vsync.zip(refresh_interval()) {
+        Some((vsync, interval)) => crate::frame_pacer::refresh_named(vsync, interval, told),
+        None => told,
+    }
+}
+
 /// Runs `f` on the loop thread's pacer after handing it any vsync the vsync
 /// thread reported since the last call.
 fn with_pacer<R>(f: impl FnOnce(&FramePacer) -> R) -> Option<R> {

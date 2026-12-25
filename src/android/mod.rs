@@ -262,6 +262,12 @@ pub fn event_instant(nanos: i64) -> std::time::Instant {
         .unwrap_or(now)
 }
 
+/// The [`Instant`](std::time::Instant) of the refresh Android's animation clock names in whole
+/// milliseconds, exact enough to compare with the time GPUI draws a frame for.
+pub fn refresh_instant(millis: i64) -> std::time::Instant {
+    frame_source::refresh_in(millis)
+}
+
 // ── shared logging helper ─────────────────────────────────────────────────────
 
 /// Initialise `android_logger` so that `log::*` macros route to logcat.

@@ -65,6 +65,30 @@ pub(crate) fn latest_refresh(vsync: Instant, interval: Duration, now: Instant) -
     vsync + interval * refreshes as u32
 }
 
+/// The furthest a refresh begins from the middle of the millisecond Android names it by, with some
+/// room for how exactly the interval is known.
+const NAMED_WITHIN: Duration = Duration::from_micros(800);
+
+/// The refresh that began in the millisecond around `told`, on a display that refreshed at `vsync`
+/// and does so every `interval`. `told` itself when none did, as when the display has just changed
+/// its rate or a vsync was missed as the interval was measured.
+pub(crate) fn refresh_named(vsync: Instant, interval: Duration, told: Instant) -> Instant {
+    let apart = |a: Instant, b: Instant| a.max(b) - a.min(b);
+    let since = apart(told, vsync);
+    if since > MAX_EXTRAPOLATION {
+        return told;
+    }
+    let refreshes = (since + interval / 2).as_nanos() / interval.as_nanos().max(1);
+    let away = interval * refreshes as u32;
+    let refresh = match told >= vsync {
+        true => vsync.checked_add(away),
+        false => vsync.checked_sub(away),
+    };
+    refresh
+        .filter(|refresh| apart(*refresh, told) <= NAMED_WITHIN)
+        .unwrap_or(told)
+}
+
 pub(crate) struct FramePacer {
     /// `None` paces by wall clock at `interval`.
     post_vsync: Option<PostVsync>,
@@ -228,6 +252,39 @@ mod tests {
         assert_eq!(at(40), vsync + INTERVAL * 2);
         let idle = vsync + Duration::from_secs(3);
         assert_eq!(latest_refresh(vsync, INTERVAL, idle), idle);
+    }
+
+    #[test]
+    fn a_refresh_no_interval_leads_to_is_taken_as_told() {
+        let vsync = Instant::now();
+        // The interval measured over a vsync that was missed is twice as long.
+        let interval = Duration::from_nanos(16_666_667);
+        let told = vsync + Duration::from_micros(8_500);
+        assert_eq!(refresh_named(vsync, interval, told), told);
+        let next = vsync + Duration::from_micros(16_500);
+        assert_eq!(refresh_named(vsync, interval, next), vsync + interval);
+    }
+
+    #[test]
+    fn a_refresh_is_found_from_a_time_in_whole_milliseconds() {
+        let start = Instant::now();
+        // An interval measured a little short or long moves every refresh worked out from it.
+        for (interval, off) in [(8_333_333, 0), (8_333_333, 2_000), (8_331_333, 0)] {
+            let every = Duration::from_nanos(8_333_333);
+            let vsync = start + every * 12;
+            for n in 0..24u32 {
+                let refresh = start + every * n + Duration::from_nanos(off);
+                let nanos = refresh.duration_since(start).as_nanos() as u64;
+                // The middle of the millisecond the refresh began in.
+                let told = start + Duration::from_nanos(nanos / 1_000_000 * 1_000_000 + 500_000);
+                let found = refresh_named(vsync, Duration::from_nanos(interval), told);
+                let apart = found.max(refresh) - found.min(refresh);
+                assert!(
+                    apart < Duration::from_micros(50),
+                    "refresh {n}: {apart:?} off"
+                );
+            }
+        }
     }
 
     #[test]
