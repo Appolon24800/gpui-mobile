@@ -64,7 +64,7 @@ futures      = "0.3"
 raw-window-handle = "0.6"
 
 # ── GPUI core crate (provides Platform trait, event types, geometry, etc.) ───
-gpui = { git = "https://github.com/Appolon24800/gpui", rev = "f5c8ca1df1a21ddbde00e0f09b077f448d788d2b", default-features = false }
+gpui = { git = "https://github.com/Appolon24800/gpui", rev = "fc0167a2b9b80a3515ec1726161671e22e978f55", default-features = false }
 
 # ── iOS ──────────────────────────────────────────────────────────────────────
 
@@ -81,7 +81,7 @@ uuid                = { version = "1", features = ["v4", "v5"] }
 block2              = "0.6"
 
 # wgpu renderer (Metal backend on iOS/Android)
-gpui_wgpu = { package = "gpui_renderer_wgpu", git = "https://github.com/Appolon24800/gpui", rev = "f5c8ca1df1a21ddbde00e0f09b077f448d788d2b", features = ["font-kit"] }
+gpui_wgpu = { package = "gpui_renderer_wgpu", git = "https://github.com/Appolon24800/gpui", rev = "fc0167a2b9b80a3515ec1726161671e22e978f55", features = ["font-kit"] }
 wgpu = { git = "https://github.com/Appolon24800/wgpu", rev = "f196bac138769124727721d65d4c270e8542e6de" }
 
 # Text / font stack
@@ -113,7 +113,7 @@ android_logger = "0.15"
 
 # wgpu renderer (Vulkan backend on Android)
 # Android uses Cosmic Text and system fonts; font-kit pulls in desktop Fontconfig.
-gpui_wgpu = { package = "gpui_renderer_wgpu", git = "https://github.com/Appolon24800/gpui", rev = "f5c8ca1df1a21ddbde00e0f09b077f448d788d2b" }
+gpui_wgpu = { package = "gpui_renderer_wgpu", git = "https://github.com/Appolon24800/gpui", rev = "fc0167a2b9b80a3515ec1726161671e22e978f55" }
 
 # rustc-hash is required by the PlatformKeyboardMapper trait signature
 rustc-hash = "2"
@@ -126,7 +126,7 @@ accesskit_android = { version = "0.7", features = ["embedded-dex"], optional = t
 # ── dev ──────────────────────────────────────────────────────────────────────
 
 [dev-dependencies]
-gpui = { git = "https://github.com/Appolon24800/gpui", rev = "f5c8ca1df1a21ddbde00e0f09b077f448d788d2b", default-features = false, features = ["test-support"] }
+gpui = { git = "https://github.com/Appolon24800/gpui", rev = "fc0167a2b9b80a3515ec1726161671e22e978f55", default-features = false, features = ["test-support"] }
 
 # ── profiles ─────────────────────────────────────────────────────────────────
 
