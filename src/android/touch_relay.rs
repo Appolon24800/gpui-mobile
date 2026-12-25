@@ -111,6 +111,7 @@ impl TouchRelay {
             // report belongs to. A fling then carries on where the last drawn position left off.
             time: Some(report.time + LATENCY),
             force: None,
+            timestamp: None,
         };
         let next_id = &mut self.next_id;
         self.fling_guard.relay(

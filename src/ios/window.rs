@@ -994,6 +994,7 @@ impl IosWindow {
                 predicted_position: None,
                 time: None,
                 force: None,
+                timestamp: None,
             };
             self.fling_guard.borrow_mut().relay(
                 event,

@@ -42,7 +42,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{PlatformDispatcher, Priority, RunnableVariant};
+use gpui::{PlatformDispatcher, Priority, RunnableVariant, ThreadPriority};
 use parking_lot::Mutex;
 
 // ── NDK symbols we need ───────────────────────────────────────────────────────
@@ -364,15 +364,15 @@ impl PlatformDispatcher for AndroidDispatcher {
         });
     }
 
-    fn spawn_realtime(&self, f: Box<dyn FnOnce() + Send>) {
-        // Spawn a dedicated thread for realtime (audio) tasks, matching the
-        // behaviour of the Linux dispatcher.
-        std::thread::Builder::new()
-            .name("gpui-realtime".to_string())
-            .spawn(move || {
-                f();
-            })
-            .expect("failed to spawn realtime thread");
+    fn spawn_dedicated_thread(
+        &self,
+        name: String,
+        _priority: ThreadPriority,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> anyhow::Result<()> {
+        // An app may not raise a thread to a realtime class, so the priority is left alone.
+        std::thread::Builder::new().name(name).spawn(body)?;
+        Ok(())
     }
 }
 

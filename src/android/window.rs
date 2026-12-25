@@ -47,7 +47,6 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -768,14 +767,14 @@ impl AndroidWindow {
     ///   and the next frame callback produces an empty scene.
     /// - Intermittently during fast scrolling if the layout pass
     ///   hasn't produced new content yet.
-    pub fn draw(&self, scene: &gpui::Scene) {
+    pub fn draw(&self, scene: &gpui::Scene) -> gpui::DrawOutcome {
         // Skip only truly empty scenes. Text and images are emitted as sprite
         // primitives, not quads, so checking `scene.quads` alone can drop
         // valid text-only frames during scroll or cache refresh and produce
         // the flicker we were trying to avoid.
         if Self::scene_is_empty(scene) {
             log::trace!("AndroidWindow::draw — skipping empty scene");
-            return;
+            return gpui::DrawOutcome::Presented;
         }
 
         // Take the renderer out of state so we can draw WITHOUT holding
@@ -788,15 +787,19 @@ impl AndroidWindow {
             let mut state = self.state.lock();
             match state.renderer.take() {
                 Some(r) => r,
-                None => return,
+                None => return gpui::DrawOutcome::Presented,
             }
         };
 
-        renderer.draw(scene);
+        let presented = renderer.draw(scene);
 
         // Put the renderer back.
         let mut state = self.state.lock();
         state.renderer = Some(renderer);
+        match presented {
+            true => gpui::DrawOutcome::Presented,
+            false => gpui::DrawOutcome::Deferred,
+        }
     }
 
     /// Invoke the `request_frame_callback` if one is registered.
@@ -1148,12 +1151,12 @@ impl AndroidWindow {
     }
 
     /// Returns the sprite atlas from the renderer, if available.
-    pub fn sprite_atlas(&self) -> Option<Arc<dyn PlatformAtlas>> {
+    pub fn sprite_atlas(&self) -> Option<Rc<dyn PlatformAtlas>> {
         let state = self.state.lock();
         state
             .renderer
             .as_ref()
-            .map(|r| r.sprite_atlas().clone() as Arc<dyn PlatformAtlas>)
+            .map(|r| r.sprite_atlas().clone() as Rc<dyn PlatformAtlas>)
     }
 
     /// Returns GPU specs from the renderer, if available.
@@ -1610,6 +1613,7 @@ impl PlatformWindow for AndroidPlatformWindow {
 
             let mut cb = send_callback.lock();
             cb(RequestFrameOptions {
+                bypass_inactive_throttling: false,
                 require_presentation: false,
                 force_render: text_dirty || surface_new,
                 signal_at: None,
@@ -1910,7 +1914,7 @@ impl PlatformWindow for AndroidPlatformWindow {
         super::frame_source::schedule_frame();
     }
 
-    fn draw(&self, scene: &gpui::Scene) {
+    fn draw(&self, scene: &gpui::Scene) -> gpui::DrawOutcome {
         // gpui_wgpu::WgpuRenderer natively consumes gpui::Scene — no bridging needed.
         log::trace!(
             "AndroidPlatformWindow::draw — {} quads, {} shadows",
@@ -1918,13 +1922,13 @@ impl PlatformWindow for AndroidPlatformWindow {
             scene.shadows.len(),
         );
 
-        self.window.draw(scene);
+        self.window.draw(scene)
     }
 
-    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+    fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         self.window
             .sprite_atlas()
-            .unwrap_or_else(|| Arc::new(gpui::HeadlessAtlas::default()))
+            .unwrap_or_else(|| Rc::new(gpui::HeadlessAtlas::default()))
     }
 
     fn is_subpixel_rendering_supported(&self) -> bool {

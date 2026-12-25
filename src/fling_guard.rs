@@ -101,6 +101,7 @@ impl FlingGuard {
                             predicted_position: None,
                             time: event.time,
                             force: None,
+                            timestamp: event.timestamp,
                         });
                     }
                 }
@@ -151,6 +152,7 @@ mod tests {
             predicted_position: None,
             time: None,
             force: None,
+            timestamp: None,
         }
     }
 
@@ -357,7 +359,7 @@ mod tests {
 
         for guarded in [false, true] {
             let claimed = Rc::new(Cell::new(0));
-            let (_, cx) = cx.add_window_view({
+            let (_, mut cx) = cx.add_window_view({
                 let claimed = claimed.clone();
                 move |_, _| DragClaimer { claimed }
             });
@@ -381,19 +383,19 @@ mod tests {
 
             // A fast upward swipe, released with velocity: the recognizer is
             // now coasting.
-            relay(touch(1, TouchPhase::Started, 50., 400.), cx);
+            relay(touch(1, TouchPhase::Started, 50., 400.), &mut cx);
             for step in 1..=6 {
                 relay(
                     touch(1, TouchPhase::Moved, 50., 400. - 40. * step as f32),
-                    cx,
+                    &mut cx,
                 );
             }
-            relay(touch(1, TouchPhase::Ended, 50., 160.), cx);
+            relay(touch(1, TouchPhase::Ended, 50., 160.), &mut cx);
             assert_eq!(claimed.get(), 0, "a swipe is a pan, not a drag");
 
             // A contact that lands while it coasts.
-            relay(touch(2, TouchPhase::Started, 95., 20.), cx);
-            relay(touch(2, TouchPhase::Ended, 95., 20.), cx);
+            relay(touch(2, TouchPhase::Started, 95., 20.), &mut cx);
+            relay(touch(2, TouchPhase::Ended, 95., 20.), &mut cx);
             assert_eq!(
                 claimed.get(),
                 usize::from(guarded),
